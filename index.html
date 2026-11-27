@@ -690,7 +690,7 @@ const pyHtml = py => toneRuns(py).map(([s, t]) => t === null ? esc(s) : `<span c
 const center = el => { const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
 
 // ================= điều hướng màn hình =================
-const APP_VERSION = 16;  // tăng mỗi lần sửa app (cùng với CACHE trong sw.js)
+const APP_VERSION = 17;  // tăng mỗi lần sửa app (cùng với CACHE trong sw.js)
 const app = $("#app");
 let cleanup = null, keyHandler = null, onHome = false, updateReady = false;
 function show(render) {
@@ -1906,11 +1906,32 @@ function TypePinyin(root, title, words, scope, back) {
 // bỏ dấu tiếng Việt / dấu thanh pinyin để gõ không dấu vẫn tìm được
 const fold = s => String(s).normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/đ/gi, "d").toLowerCase();
 const pyKey = s => fold(s).replace(/v/g, "u").replace(/[^a-z]/g, "");
-let lookupIndex = null;
+// nghĩa "a, b; c" → "/a/b/c/" để so khớp trọn một nghĩa bằng "/" + q + "/"
+const senses = s => `/${fold(s).replace(/\s*[,;/]\s*/g, "/")}/`;
+let lookupIndex = null, dictP = null;
+// Từ điển CVDICT (~122.000 từ, ~10 MB) chỉ tải khi mở màn tra từ lần đầu.
+// Mỗi dòng: giản thể \t phồn thể (rỗng nếu giống) \t pinyin số \t nghĩa1/nghĩa2
+const loadDict = () => dictP = dictP || fetch("cvdict.txt").then(r => {
+  if (!r.ok) throw new Error(r.status);
+  return r.text();
+}).then(txt => txt.split("\n").filter(l => l && l[0] !== "#").map(l => {
+  const [hz, trad, py, vi = ""] = l.split("\t");
+  return { hz, trad, py, vi, dict: true, f: { vi: senses(vi), hv: "", py: pyKey(py) } };
+})).catch(e => { dictP = null; throw e; });
+// "ni3 hao3" → pinyin có dấu, tô màu theo thanh (chỉ dùng cho các dòng đang hiện)
+const numPyHtml = py => py.split(" ").map(tok => {
+  const m = tok.match(/^([A-Za-zÜü:]+)([1-5])$/);
+  if (!m) return esc(tok);
+  const b = m[1].replace(/u:/g, "ü").replace(/U:/g, "Ü"), t = +m[2] % 5, i = markIndex(b.toLowerCase());
+  const s = t && i >= 0 ? (b.slice(0, i + 1) + TONE_MARK[t] + b.slice(i + 1)).normalize("NFC") : b;
+  return `<span class="t${t}">${esc(s)}</span>`;
+}).join(" ");
+
 function Lookup(root) {
   // mọi từ của mọi sách/tập, kèm nguồn
   lookupIndex = lookupIndex || VOLUMES.flatMap(v => volWords(v).map(w =>
-    ({ ...w, src: `${v.ten} · Bài ${w.bai}`, f: { vi: fold(w.vi), hv: fold(w.hv), py: pyKey(w.py) } })));
+    ({ ...w, src: `${v.ten} · Bài ${w.bai}`, f: { vi: senses(w.vi), hv: senses(w.hv), py: pyKey(w.py) } })));
+  let dict = null, dictMsg = "Đang tải từ điển lớn…", debounce = 0;
   root.innerHTML = `
     <div class="topbar"><button class="btn ghost" data-act="back">← Trở về</button><div class="t">Tra từ vựng</div></div>
     <input class="text-input" id="q" type="search" autocomplete="off" spellcheck="false" autocapitalize="off"
@@ -1918,35 +1939,52 @@ function Lookup(root) {
     <p class="muted" id="cnt" style="margin:10px 0"></p>
     <div class="table-wrap" id="res" hidden><table>
       <thead><tr><th>Chữ Hán</th><th>Pinyin</th><th>Hán Việt</th><th>Nghĩa</th><th>Ở đâu</th></tr></thead>
-      <tbody id="rows"></tbody></table></div>`;
+      <tbody id="rows"></tbody></table></div>
+    <p class="muted" style="font-size:13px;margin-top:16px">Từ điển lớn: <a href="https://github.com/ph0ngp/CVDICT" target="_blank" rel="noopener">CVDICT</a>
+      của Phong Phan (dịch từ CC-CEDICT, phần lớn bằng máy nên có thể còn chỗ sai), giấy phép
+      <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener">CC BY-SA 4.0</a>.</p>`;
   const inp = $("#q", root), rows = $("#rows", root), cnt = $("#cnt", root), res = $("#res", root);
   const MAX = 100;
   function search() {
     const raw = inp.value.trim(), qf = fold(raw), qp = pyKey(raw), han = hanOnly(raw);
     if (!raw) {
       res.hidden = true;
-      cnt.textContent = `${lookupIndex.length} từ trong ${VOLUMES.length} tập. Gõ để tìm.`;
+      cnt.textContent = `${lookupIndex.length} từ trong sách` + (dict ? ` · ${dict.length.toLocaleString("vi")} từ trong từ điển lớn. Gõ để tìm.` : ` · ${dictMsg}`);
       return;
     }
     // khớp đúng từ trước, rồi khớp đầu từ, rồi chứa trong từ
+    const hasHan = (w, fn) => han && (fn(w.hz) || (w.trad && fn(w.trad)));
     const rank = w => {
-      if ((han && w.hz === han) || (qp && w.f.py === qp) || w.f.vi === qf || w.f.hv === qf) return 0;
-      if ((han && w.hz.startsWith(han)) || (qp && w.f.py.startsWith(qp)) || w.f.vi.startsWith(qf) || w.f.hv.startsWith(qf)) return 1;
-      if ((han && w.hz.includes(han)) || (qp.length > 1 && w.f.py.includes(qp)) || w.f.vi.includes(qf) || w.f.hv.includes(qf)) return 2;
+      if (hasHan(w, s => s === han) || (qp && w.f.py === qp) || w.f.vi.includes(`/${qf}/`) || w.f.hv.includes(`/${qf}/`)) return 0;
+      if (hasHan(w, s => s.startsWith(han)) || (qp && w.f.py.startsWith(qp)) || w.f.vi.includes(`/${qf}`) || w.f.hv.includes(`/${qf}`)) return 1;
+      if (hasHan(w, s => s.includes(han)) || (qp.length > 1 && w.f.py.includes(qp)) || (qf.length > 1 && (w.f.vi.includes(qf) || w.f.hv.includes(qf)))) return 2;
       return -1;
     };
-    const hits = lookupIndex.map(w => [rank(w), w]).filter(([r]) => r >= 0).sort((a, b) => a[0] - b[0]).map(([, w]) => w);
-    cnt.textContent = hits.length ? `${hits.length} kết quả${hits.length > MAX ? ` (hiện ${MAX} kết quả đầu)` : ""}` : "Không tìm thấy từ nào.";
-    res.hidden = !hits.length;
-    rows.innerHTML = hits.slice(0, MAX).map(w => `<tr>
-      <td class="h hz">${esc(w.hz)}</td><td class="p">${pyHtml(w.py)}</td>
-      <td class="v2">${w.rieng ? "tên riêng" : esc(w.hv)}</td><td>${esc(w.vi)}</td><td class="src">${esc(w.src)}</td></tr>`).join("");
+    // trong cùng hạng: từ ngắn trước (từ thông dụng thường ngắn)
+    const find = list => list.map(w => [rank(w), w]).filter(([r]) => r >= 0)
+      .sort((a, b) => a[0] - b[0] || a[1].hz.length - b[1].hz.length).map(([, w]) => w);
+    const book = find(lookupIndex), big = dict ? find(dict) : [];
+    const shown = [...book.slice(0, MAX), ...big.slice(0, MAX)];
+    cnt.textContent = (book.length || big.length)
+      ? `${book.length} từ trong sách` + (dict ? ` · ${big.length.toLocaleString("vi")} từ trong từ điển lớn${big.length > MAX ? ` (hiện ${MAX} từ đầu)` : ""}` : ` · ${dictMsg}`)
+      : dict ? "Không tìm thấy từ nào." : `Không có trong sách · ${dictMsg}`;
+    res.hidden = !shown.length;
+    rows.innerHTML = shown.map(w => `<tr>
+      <td class="h hz">${esc(w.hz)}${w.trad ? ` <small class="muted">(${esc(w.trad)})</small>` : ""}</td>
+      <td class="p">${w.dict ? numPyHtml(w.py) : pyHtml(w.py)}</td>
+      <td class="v2">${w.dict ? "" : w.rieng ? "tên riêng" : esc(w.hv)}</td>
+      <td>${esc(w.dict ? w.vi.split("/").join("; ") : w.vi)}</td>
+      <td class="src">${w.dict ? "Từ điển lớn" : esc(w.src)}</td></tr>`).join("");
   }
-  inp.oninput = search;
+  inp.oninput = () => { clearTimeout(debounce); debounce = setTimeout(search, dict ? 150 : 0); };
   root.onclick = e => { if (e.target.closest("[data-act=back]")) show(Home); };
   keyHandler = e => { if (e.key === "Escape") show(Home); };
+  let alive = true;
+  loadDict().then(d => { dict = d; }, () => { dictMsg = "Không tải được từ điển lớn (cần mạng ở lần mở đầu tiên)."; })
+    .then(() => { if (alive) search(); });
   search();
   inp.focus();
+  return () => { alive = false; clearTimeout(debounce); };
 }
 
 // ================= kết quả =================
