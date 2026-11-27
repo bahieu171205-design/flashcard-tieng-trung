@@ -690,7 +690,7 @@ const pyHtml = py => toneRuns(py).map(([s, t]) => t === null ? esc(s) : `<span c
 const center = el => { const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
 
 // ================= điều hướng màn hình =================
-const APP_VERSION = 17;  // tăng mỗi lần sửa app (cùng với CACHE trong sw.js)
+const APP_VERSION = 18;  // tăng mỗi lần sửa app (cùng với CACHE trong sw.js)
 const app = $("#app");
 let cleanup = null, keyHandler = null, onHome = false, updateReady = false;
 function show(render) {
@@ -744,6 +744,7 @@ function Home(root) {
         <button class="btn primary" data-act="mix" id="mixbtn"></button>
         <button class="btn" data-act="unknown" id="unkbtn"></button>
         <button class="btn" data-act="lookup">🔍 Tra từ</button>
+        <button class="btn" data-act="learn">🔤 Học phiên âm</button>
       </div>
     </div>
     <h2 class="section">Chọn bài học</h2>
@@ -803,6 +804,9 @@ function Home(root) {
     } else if (act === "lookup") {
       sfx("click");
       show(Lookup);
+    } else if (act === "learn") {
+      sfx("click");
+      show(LearnPinyin);
     } else if (b.dataset.bai) {
       const l = lessonByBai(+b.dataset.bai);
       sfx("click");
@@ -1985,6 +1989,134 @@ function Lookup(root) {
   search();
   inp.focus();
   return () => { alive = false; clearTimeout(debounce); };
+}
+
+// ================= học phiên âm =================
+// Đọc thử bằng giọng tiếng Trung của máy (Chrome/Edge/Safari)
+function say(text) {
+  if (!("speechSynthesis" in window)) return toast("Trình duyệt không có giọng đọc tiếng Trung");
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = "zh-CN"; u.rate = .75;
+  const vs = speechSynthesis.getVoices();
+  const v = vs.find(v => /^zh[-_]CN/i.test(v.lang)) || vs.find(v => /^zh/i.test(v.lang));
+  if (v) u.voice = v;
+  speechSynthesis.speak(u);
+}
+// mỗi mục: [phiên âm, chữ ví dụ, pinyin ví dụ, cách đọc so với tiếng Việt]
+const PINYIN_LESSONS = [
+  ["tones", "Thanh điệu", "Tiếng Trung phổ thông có 4 thanh và 1 thanh nhẹ. Cùng âm \"ma\" nhưng khác thanh là khác nghĩa.", [
+    ["mā", "妈", "mā", "Thanh 1 (ˉ): cao và đều, giữ giọng ở mức cao như đang ngân. Gần thanh ngang tiếng Việt nhưng cao hơn. 妈 = mẹ."],
+    ["má", "麻", "má", "Thanh 2 (ˊ): đi từ giữa lên cao, giống thanh sắc tiếng Việt. 麻 = cây gai, tê."],
+    ["mǎ", "马", "mǎ", "Thanh 3 (ˇ): hạ xuống thấp rồi hơi lên lại, gần thanh hỏi. Nói nhanh thường chỉ hạ thấp giọng. 马 = ngựa."],
+    ["mà", "骂", "mà", "Thanh 4 (ˋ): rơi mạnh từ cao xuống thấp, nhanh và dứt khoát, như ra lệnh. 骂 = mắng."],
+    ["ma", "吗", "ma", "Thanh nhẹ (không dấu): đọc ngắn, nhẹ, không nhấn. 吗 = trợ từ hỏi (…không?)."],
+  ]],
+  ["initials", "Thanh mẫu", "21 phụ âm đầu. Chú ý cặp không bật hơi / bật hơi (b–p, d–t, g–k, j–q, zh–ch, z–c): âm bật hơi đọc kèm một luồng hơi mạnh, đặt tay trước miệng sẽ thấy hơi phả ra.", [
+    ["b", "爸", "bà", "Như \"p\" tiếng Việt, không bật hơi."],
+    ["p", "怕", "pà", "Như \"p\" nhưng bật hơi mạnh."],
+    ["m", "妈", "mā", "Như \"m\"."],
+    ["f", "饭", "fàn", "Như \"ph\"."],
+    ["d", "大", "dà", "Như \"t\" tiếng Việt, không bật hơi (không phải \"đ\")."],
+    ["t", "他", "tā", "Như \"th\", bật hơi."],
+    ["n", "你", "nǐ", "Như \"n\"."],
+    ["l", "来", "lái", "Như \"l\"."],
+    ["g", "哥", "gē", "Như \"c/k\" tiếng Việt, không bật hơi."],
+    ["k", "开", "kāi", "Như \"k\" nhưng bật hơi mạnh (không phải \"kh\")."],
+    ["h", "好", "hǎo", "Giữa \"h\" và \"kh\": hơi ma sát ở cuống họng."],
+    ["j", "家", "jiā", "Gần \"ch\" tiếng Việt, mặt lưỡi áp lên hàm trên, không bật hơi."],
+    ["q", "七", "qī", "Như \"j\" nhưng bật hơi."],
+    ["x", "西", "xī", "Gần \"x\" tiếng Việt, mặt lưỡi phẳng, môi dẹt."],
+    ["zh", "知", "zhī", "Như \"tr\" uốn lưỡi, không bật hơi."],
+    ["ch", "吃", "chī", "Như \"zh\" nhưng bật hơi."],
+    ["sh", "是", "shì", "Như \"s\" uốn lưỡi."],
+    ["r", "日", "rì", "Uốn lưỡi như \"sh\" nhưng rung dây thanh, gần \"r\" đọc nhẹ."],
+    ["z", "字", "zì", "Như \"ch\" đầu lưỡi đặt sau răng (\"ts\"), không bật hơi."],
+    ["c", "菜", "cài", "Như \"z\" nhưng bật hơi (\"tsh\")."],
+    ["s", "三", "sān", "Như \"x\" tiếng Việt."],
+  ]],
+  ["finals", "Vận mẫu", "Phần vần đứng sau phụ âm đầu. Khi không có phụ âm đầu, i/u/ü viết thành y/w/yu (一 yī, 五 wǔ, 鱼 yú).", [
+    ["a", "八", "bā", "Như \"a\"."],
+    ["o", "我", "wǒ", "Như \"ô\" hơi lướt sang \"ua\"."],
+    ["e", "喝", "hē", "Như \"ơ\" đọc sâu trong họng, không phải \"e\"."],
+    ["i", "你", "nǐ", "Như \"i\". Sau z c s zh ch sh r thì đọc như \"ư\" (字 zì, 是 shì)."],
+    ["u", "五", "wǔ", "Như \"u\"."],
+    ["ü", "鱼", "yú", "Tròn môi như đọc \"u\" nhưng lưỡi đặt như \"i\". Sau j q x y viết thành u (去 qù)."],
+    ["ai", "爱", "ài", "Như \"ai\"."],
+    ["ei", "黑", "hēi", "Như \"ây\"."],
+    ["ao", "好", "hǎo", "Như \"ao\"."],
+    ["ou", "口", "kǒu", "Như \"âu\"."],
+    ["ia", "家", "jiā", "Như \"ia\" đọc liền (i-a)."],
+    ["ie", "谢", "xiè", "Như \"iê\"."],
+    ["ua", "花", "huā", "Như \"oa\"."],
+    ["uo", "国", "guó", "Như \"ua\" (u-ô)."],
+    ["üe", "学", "xué", "ü + \"ê\"."],
+    ["iao", "小", "xiǎo", "Như \"iêu\" mở rộng (i-ao)."],
+    ["iu", "六", "liù", "Viết tắt của iou, gần \"iêu\"."],
+    ["uai", "快", "kuài", "Như \"oai\"."],
+    ["ui", "对", "duì", "Viết tắt của uei, gần \"uây\"."],
+    ["an", "安", "ān", "Như \"an\"."],
+    ["en", "人", "rén", "Như \"ân\"."],
+    ["ang", "忙", "máng", "Như \"ang\"."],
+    ["eng", "冷", "lěng", "Như \"âng\"."],
+    ["ong", "红", "hóng", "Như \"ung\"."],
+    ["ian", "天", "tiān", "Đọc gần \"iên\", không phải \"i-an\"."],
+    ["in", "新", "xīn", "Như \"in\"."],
+    ["iang", "想", "xiǎng", "Như \"i-ang\" đọc liền."],
+    ["ing", "听", "tīng", "Như \"inh\"."],
+    ["iong", "用", "yòng", "Như \"i-ung\" đọc liền."],
+    ["uan", "晚", "wǎn", "Như \"oan\"."],
+    ["un", "春", "chūn", "Viết tắt của uen, gần \"uân\". Sau j q x y là ün (云 yún)."],
+    ["uang", "黄", "huáng", "Như \"oang\"."],
+    ["üan", "远", "yuǎn", "ü + \"en\", gần \"uyên\"."],
+    ["ün", "云", "yún", "ü + \"n\", gần \"uyn\"."],
+    ["er", "二", "èr", "\"ơ\" rồi uốn đầu lưỡi lên (âm \"r\" cuối)."],
+  ]],
+];
+// quy tắc: [tiêu đề, giải thích, ví dụ [[chữ, pinyin đọc thực tế]]]
+const PINYIN_RULES = [
+  ["Hai thanh 3 đi liền", "Thanh 3 đứng trước một thanh 3 khác thì đọc thành thanh 2 (vẫn viết dấu thanh 3).", [["你好", "ní hǎo"], ["很好", "hén hǎo"]]],
+  ["Thanh 3 trước thanh khác", "Thanh 3 đứng trước thanh 1, 2, 4 hoặc thanh nhẹ thì chỉ đọc nửa đầu: hạ thấp giọng, không lên lại.", [["老师", "lǎoshī"], ["很忙", "hěn máng"]]],
+  ["不 bù", "不 đứng trước thanh 4 thì đọc thành bú.", [["不是", "bú shì"], ["不对", "bú duì"]]],
+  ["一 yī", "一 trước thanh 4 đọc yí; trước thanh 1, 2, 3 đọc yì; đứng một mình hoặc khi đếm số vẫn là yī.", [["一个", "yí gè"], ["一天", "yì tiān"], ["第一", "dì yī"]]],
+  ["Đặt dấu thanh", "Dấu đặt trên a hoặc e nếu có; vần ou đặt trên o; còn lại đặt trên nguyên âm cuối (liù, duì).", [["好", "hǎo"], ["六", "liù"], ["对", "duì"]]],
+];
+
+function LearnPinyin(root) {
+  let tab = "tones";
+  function render() {
+    const lesson = PINYIN_LESSONS.find(l => l[0] === tab);
+    const tabs = [...PINYIN_LESSONS.map(l => [l[0], l[1]]), ["rules", "Quy tắc đọc"]];
+    root.innerHTML = `
+      <div class="topbar"><button class="btn ghost" data-act="back">← Trở về</button><div class="t">Học phiên âm</div></div>
+      <div class="toggles">${tabs.map(([id, name]) =>
+        `<button class="chip" data-tab="${id}" aria-pressed="${id === tab}">${name}</button>`).join("")}</div>
+      ${lesson ? `<p class="muted" style="margin:0 0 16px">${esc(lesson[2])} Bấm vào thẻ để nghe.</p>
+        <div class="modes">${lesson[3].map(([label, hz, py, tip]) => `
+          <button class="mode" data-say="${esc(hz)}">
+            <h3 class="py" style="font-size:32px">${tab === "tones" ? pyHtml(label) : esc(label)}</h3>
+            <p>${esc(tip)}</p>
+            <span class="foot"><span class="hz" style="font-size:24px">${esc(hz)}</span> ${pyHtml(py)} 🔊</span>
+          </button>`).join("")}</div>`
+      : `<p class="muted" style="margin:0 0 16px">Pinyin viết theo thanh gốc của từng chữ, nhưng khi nói liền có vài chỗ đổi thanh. Bấm ví dụ để nghe.</p>
+        ${PINYIN_RULES.map(([title, text, ex]) => `<div class="panel" style="text-align:left;margin:0 0 14px">
+          <h3 style="margin:0 0 6px">${esc(title)}</h3><p style="margin:0 0 12px">${esc(text)}</p>
+          <div class="toggles" style="margin:0">${ex.map(([hz, py]) =>
+            `<button class="chip" data-say="${esc(hz)}"><span class="hz">${esc(hz)}</span> ${pyHtml(py)} 🔊</button>`).join("")}</div>
+        </div>`).join("")}`}`;
+  }
+  root.onclick = e => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    if (b.dataset.act === "back") return show(Home);
+    if (b.dataset.tab) { tab = b.dataset.tab; render(); }
+    else if (b.dataset.say) say(b.dataset.say);
+  };
+  keyHandler = e => { if (e.key === "Escape") show(Home); };
+  // Chrome tải danh sách giọng đọc sau khi trang mở
+  if ("speechSynthesis" in window) speechSynthesis.getVoices();
+  render();
+  return () => { if ("speechSynthesis" in window) speechSynthesis.cancel(); };
 }
 
 // ================= kết quả =================
