@@ -448,6 +448,17 @@
   td.v2 { color: var(--muted); font-style: italic; }
   td.ok { color: var(--good); font-weight: 700; }
 
+  /* ---------- tra từ / gõ pinyin ---------- */
+  .text-input {
+    width: 100%; min-height: 52px; padding: 8px 14px; border-radius: 12px; border: 2px solid var(--line);
+    background: var(--surface); color: var(--ink); font: inherit; font-size: 20px;
+  }
+  .text-input:focus { outline: none; border-color: var(--accent); }
+  .text-input.right { border-color: var(--good); background: var(--good-soft); }
+  .text-input.wrong { border-color: var(--bad); background: var(--bad-soft); }
+  .type-row { max-width: 820px; margin: 18px auto 0; display: flex; gap: 10px; }
+  td.src { color: var(--muted); font-size: 13px; white-space: nowrap; }
+
   @media (max-width: 640px) {
     .controls { grid-template-columns: 1fr 1fr; }
     .controls .nav { display: none; }
@@ -679,7 +690,7 @@ const pyHtml = py => toneRuns(py).map(([s, t]) => t === null ? esc(s) : `<span c
 const center = el => { const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
 
 // ================= điều hướng màn hình =================
-const APP_VERSION = 15;  // tăng mỗi lần sửa app (cùng với CACHE trong sw.js)
+const APP_VERSION = 16;  // tăng mỗi lần sửa app (cùng với CACHE trong sw.js)
 const app = $("#app");
 let cleanup = null, keyHandler = null, onHome = false, updateReady = false;
 function show(render) {
@@ -732,6 +743,7 @@ function Home(root) {
       <div class="range-actions">
         <button class="btn primary" data-act="mix" id="mixbtn"></button>
         <button class="btn" data-act="unknown" id="unkbtn"></button>
+        <button class="btn" data-act="lookup">🔍 Tra từ</button>
       </div>
     </div>
     <h2 class="section">Chọn bài học</h2>
@@ -788,6 +800,9 @@ function Home(root) {
     if (act === "books") {
       sfx("click");
       show(Books);
+    } else if (act === "lookup") {
+      sfx("click");
+      show(Lookup);
     } else if (b.dataset.bai) {
       const l = lessonByBai(+b.dataset.bai);
       sfx("click");
@@ -863,6 +878,7 @@ const MODES = [
   ["quiz", "问", "Trắc nghiệm", "Chọn nghĩa đúng trong 4 đáp án. 3 mạng, đếm giờ, cộng điểm combo.", "--gold"],
   ["rain", "雨", "Mưa chữ", "Chữ Hán rơi xuống — chạm đúng chữ mang nghĩa ở dưới trước khi chạm đất.", "--good"],
   ["speak", "说", "Luyện nói", "Đọc to từng từ vào micro, máy nghe xem bạn đọc đúng chưa. Có giọng mẫu để nghe.", "--t4"],
+  ["type", "拼", "Gõ pinyin", "Nhìn chữ Hán, gõ pinyin có thanh điệu (vd ni3hao3 hoặc nǐ hǎo). 3 mạng, cộng điểm combo.", "--t2"],
   ["list", "表", "Danh sách từ", "Xem toàn bộ từ của bài: chữ Hán, pinyin, Hán Việt và nghĩa.", "--muted"],
 ];
 
@@ -905,6 +921,7 @@ function Mode(root, title, all, scope, pool) {
     else if (mode === "quiz") show(r => Quiz(r, title, ws, pool, scope, back));
     else if (mode === "rain") show(r => Rain(r, title, ws, pool, scope, back));
     else if (mode === "speak") show(r => Speak(r, title, ws, scope, back));
+    else if (mode === "type") show(r => TypePinyin(r, title, ws, scope, back));
     else show(r => List(r, title, ws, back));
   };
   keyHandler = e => { if (e.key === "Escape") show(Home); };
@@ -1734,6 +1751,202 @@ function Speak(root, title, words, scope, back) {
     done = true; clearTimeout(timer); stopRec(); stopMeter();
     if ("speechSynthesis" in window) speechSynthesis.cancel();
   };
+}
+
+// ================= gõ pinyin =================
+const TONE_MARK = ["", "̄", "́", "̌", "̀"];
+// "hao" + 3 → "hǎo"
+const toMarked = (b, t) => {
+  const i = markIndex(b);
+  return t && i >= 0 ? (b.slice(0, i + 1) + TONE_MARK[t] + b.slice(i + 1)).normalize("NFC") : b;
+};
+// Chữ người dùng gõ → [{b, t}]: nhận "ni3hao3", "ni3 hao3", "nǐ hǎo", "nihao" (không thanh), v / u: = ü, 5 = thanh nhẹ.
+// null nếu không tách được thành âm tiết pinyin.
+function parsePy(input) {
+  const s = input.normalize("NFC").toLowerCase().replace(/u:|v/g, "ü").replace(/['’·-]/g, " ").trim();
+  if (!s) return null;
+  if (/[̀́̄̌]/.test(s.normalize("NFD"))) {
+    const runs = toneRuns(s);
+    return runs.some(([x, t]) => t === null && x.trim()) ? null : sylls(s).map(({ b, t }) => ({ b, t }));
+  }
+  if (/[^a-zü0-5\s]/.test(s)) return null;
+  const out = [];
+  for (const m of s.matchAll(/([a-zü]+)([0-5]?)/g)) {
+    const parts = splitWord(m[1]);
+    if (!parts) return null;
+    for (const [b] of parts) out.push({ b, t: 0 });
+    if (m[2]) out[out.length - 1].t = +m[2] % 5;
+  }
+  return out.length ? out : null;
+}
+// so từng âm tiết: "ok" | "tone" (đúng âm sai thanh) | "sound"; null nếu số âm tiết không khớp
+function comparePy(input, py) {
+  const got = parsePy(input), want = sylls(py);
+  if (!got || got.length !== want.length) return null;
+  return want.map((w, i) => got[i].b !== w.b ? "sound" : got[i].t !== w.t ? "tone" : "ok");
+}
+
+function TypePinyin(root, title, words, scope, back) {
+  const deck = sample(words.filter(w => sylls(w.py).length));
+  let idx = -1, lives = 3, score = 0, combo = 0, bestCombo = 0, correct = 0, wrong = [];
+  let q, answered = false, timer = 0, done = false, shownLives = lives;
+
+  root.innerHTML = `
+    <div class="gamebar">
+      <div class="left"><button class="btn ghost" data-act="back">← Thoát</button>
+        <div class="info"><b>${esc(title)}</b><span id="qpos"></span></div></div>
+      <div class="score"><b id="score">0</b><span>điểm</span></div>
+      <div class="right"><span class="pill gold" id="combo" hidden></span><span id="hearts"></span></div>
+    </div>
+    <div class="qcard speak-card" id="qcard"></div>
+    <form class="type-row" id="form" autocomplete="off">
+      <input class="text-input" id="pin" autocapitalize="off" autocorrect="off" spellcheck="false"
+        placeholder="Gõ pinyin, vd: ni3 hao3" aria-label="Pinyin">
+      <button class="btn primary" id="go">Kiểm tra</button>
+    </form>
+    <div class="heard" id="fb" aria-live="polite"></div>
+    <p class="keys">Số 1–4 sau âm tiết = thanh điệu, 5 hoặc bỏ trống = thanh nhẹ, v = ü · Enter: kiểm tra / câu tiếp · Esc: thoát</p>`;
+  const qcard = $("#qcard", root), input = $("#pin", root), fb = $("#fb", root), go = $("#go", root);
+
+  function hud() {
+    $("#score", root).textContent = score;
+    $("#hearts", root).innerHTML = hearts(lives, lives < shownLives ? lives : -1);
+    shownLives = lives;
+    const c = $("#combo", root);
+    c.hidden = combo < 2;
+    c.textContent = `Combo x${combo}`;
+    $("#qpos", root).textContent = `Từ ${Math.min(idx + 1, deck.length)}/${deck.length}`;
+  }
+  function renderCard(cls = "") {
+    qcard.className = `qcard speak-card ${cls}`;
+    qcard.innerHTML = `<div class="big hz" style="${hzSize(q.hz, 96)}">${esc(q.hz)}</div>
+      ${answered ? `<div class="py">${pyHtml(q.py)}</div>` : ""}<div class="vi-small">${esc(q.vi)}</div>`;
+  }
+  function preview() {
+    const p = parsePy(input.value);
+    fb.innerHTML = !input.value.trim() ? `<span class="muted">Gõ pinyin của từ này rồi nhấn Enter</span>`
+      : p ? `<span class="got">${p.map(({ b, t }) => `<span class="t${t}">${esc(toMarked(b, t))}</span>`).join(" ")}</span>`
+      : `<span class="muted">Chưa đúng dạng pinyin…</span>`;
+  }
+  function next() {
+    clearTimeout(timer);
+    idx++;
+    if (idx >= deck.length || lives <= 0) return finish();
+    q = deck[idx]; answered = false;
+    input.value = ""; input.className = "text-input"; input.disabled = false;
+    go.textContent = "Kiểm tra";
+    renderCard(); preview(); hud();
+    input.focus();
+  }
+  function answer() {
+    if (answered || done || !input.value.trim()) return;
+    answered = true;
+    const diff = comparePy(input.value, q.py), ok = !!diff && diff.every(d => d === "ok");
+    input.disabled = true;
+    input.className = `text-input ${ok ? "right" : "wrong"}`;
+    go.textContent = "Câu tiếp →";
+    if (ok) {
+      combo++; bestCombo = Math.max(bestCombo, combo); correct++;
+      const gain = 100 + 20 * (combo - 1);
+      score += gain;
+      const [sx, sy] = center($("#score", root));
+      popup(`+${gain}`, sx, sy + 30, css("--good"));
+      burst(...center(qcard), css("--good"));
+      sfx("ok");
+      fb.innerHTML = `<span class="ok">✓ Chính xác!</span>`;
+      renderCard("right"); hud();
+      bump($("#score", root));
+      timer = setTimeout(next, 1000);
+      return;
+    }
+    combo = 0; lives--;
+    wrong.push(q);
+    sfx("bad");
+    const want = sylls(q.py);
+    const hint = !diff ? "số âm tiết chưa đúng"
+      : [["tone", "sai thanh điệu ở"], ["sound", "sai âm ở"]].map(([k, label]) => {
+          const ss = want.filter((_, i) => diff[i] === k).map(w => `<span class="bad-syl">${esc(w.s)}</span>`);
+          return ss.length ? `${label} ${ss.join(", ")}` : "";
+        }).filter(Boolean).join(" · ");
+    fb.innerHTML = `<span class="no">✗ Chưa đúng</span> — ${hint}<br>Đáp án: <span class="got">${pyHtml(q.py)}</span>
+      <br><span class="muted">Nhấn Enter để sang từ tiếp</span>`;
+    renderCard("wrong"); hud();
+  }
+  function finish() {
+    if (done) return;
+    done = true;
+    clearTimeout(timer);
+    const best = bestScore("type", scope), record = submitScore("type", scope, score);
+    const answeredN = correct + wrong.length;
+    sfx("end");
+    show(r => Results(r, {
+      heading: `${lives <= 0 ? "Hết mạng!" : "Hoàn thành!"} · Gõ pinyin`, score, best, record, wrong,
+      stats: [["từ đúng", `${correct}/${answeredN}`], ["combo cao nhất", bestCombo],
+              ["độ chính xác", `${Math.round(100 * correct / Math.max(1, answeredN))}%`]],
+      replay: () => show(r2 => TypePinyin(r2, title, words, scope, back)),
+      review: ws => show(r2 => Flashcard(r2, "Ôn các từ sai", ws, back)),
+      back,
+    }));
+  }
+
+  input.oninput = preview;
+  $("#form", root).onsubmit = e => { e.preventDefault(); answered ? next() : answer(); };
+  root.onclick = e => { if (e.target.closest("[data-act=back]")) back(); };
+  keyHandler = e => {
+    if (e.key === "Escape") return back();
+    // sau khi trả lời ô nhập bị khóa nên Enter rơi về đây
+    // (Enter trong ô nhập hoặc trên nút của form thì form tự xử lý, tránh sang 2 từ một lúc)
+    if (e.key === "Enter" && answered && !e.target.closest?.("form")) { e.preventDefault(); next(); }
+  };
+  next();
+  return () => { done = true; clearTimeout(timer); };
+}
+
+// ================= tra từ =================
+// bỏ dấu tiếng Việt / dấu thanh pinyin để gõ không dấu vẫn tìm được
+const fold = s => String(s).normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/đ/gi, "d").toLowerCase();
+const pyKey = s => fold(s).replace(/v/g, "u").replace(/[^a-z]/g, "");
+let lookupIndex = null;
+function Lookup(root) {
+  // mọi từ của mọi sách/tập, kèm nguồn
+  lookupIndex = lookupIndex || VOLUMES.flatMap(v => volWords(v).map(w =>
+    ({ ...w, src: `${v.ten} · Bài ${w.bai}`, f: { vi: fold(w.vi), hv: fold(w.hv), py: pyKey(w.py) } })));
+  root.innerHTML = `
+    <div class="topbar"><button class="btn ghost" data-act="back">← Trở về</button><div class="t">Tra từ vựng</div></div>
+    <input class="text-input" id="q" type="search" autocomplete="off" spellcheck="false" autocapitalize="off"
+      placeholder="Gõ chữ Hán, pinyin (nihao), nghĩa hoặc Hán Việt…" aria-label="Tìm từ">
+    <p class="muted" id="cnt" style="margin:10px 0"></p>
+    <div class="table-wrap" id="res" hidden><table>
+      <thead><tr><th>Chữ Hán</th><th>Pinyin</th><th>Hán Việt</th><th>Nghĩa</th><th>Ở đâu</th></tr></thead>
+      <tbody id="rows"></tbody></table></div>`;
+  const inp = $("#q", root), rows = $("#rows", root), cnt = $("#cnt", root), res = $("#res", root);
+  const MAX = 100;
+  function search() {
+    const raw = inp.value.trim(), qf = fold(raw), qp = pyKey(raw), han = hanOnly(raw);
+    if (!raw) {
+      res.hidden = true;
+      cnt.textContent = `${lookupIndex.length} từ trong ${VOLUMES.length} tập. Gõ để tìm.`;
+      return;
+    }
+    // khớp đúng từ trước, rồi khớp đầu từ, rồi chứa trong từ
+    const rank = w => {
+      if ((han && w.hz === han) || (qp && w.f.py === qp) || w.f.vi === qf || w.f.hv === qf) return 0;
+      if ((han && w.hz.startsWith(han)) || (qp && w.f.py.startsWith(qp)) || w.f.vi.startsWith(qf) || w.f.hv.startsWith(qf)) return 1;
+      if ((han && w.hz.includes(han)) || (qp.length > 1 && w.f.py.includes(qp)) || w.f.vi.includes(qf) || w.f.hv.includes(qf)) return 2;
+      return -1;
+    };
+    const hits = lookupIndex.map(w => [rank(w), w]).filter(([r]) => r >= 0).sort((a, b) => a[0] - b[0]).map(([, w]) => w);
+    cnt.textContent = hits.length ? `${hits.length} kết quả${hits.length > MAX ? ` (hiện ${MAX} kết quả đầu)` : ""}` : "Không tìm thấy từ nào.";
+    res.hidden = !hits.length;
+    rows.innerHTML = hits.slice(0, MAX).map(w => `<tr>
+      <td class="h hz">${esc(w.hz)}</td><td class="p">${pyHtml(w.py)}</td>
+      <td class="v2">${w.rieng ? "tên riêng" : esc(w.hv)}</td><td>${esc(w.vi)}</td><td class="src">${esc(w.src)}</td></tr>`).join("");
+  }
+  inp.oninput = search;
+  root.onclick = e => { if (e.target.closest("[data-act=back]")) show(Home); };
+  keyHandler = e => { if (e.key === "Escape") show(Home); };
+  search();
+  inp.focus();
 }
 
 // ================= kết quả =================
