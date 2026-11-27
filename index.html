@@ -690,7 +690,7 @@ const pyHtml = py => toneRuns(py).map(([s, t]) => t === null ? esc(s) : `<span c
 const center = el => { const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
 
 // ================= điều hướng màn hình =================
-const APP_VERSION = 18;  // tăng mỗi lần sửa app (cùng với CACHE trong sw.js)
+const APP_VERSION = 19;  // tăng mỗi lần sửa app (cùng với CACHE trong sw.js)
 const app = $("#app");
 let cleanup = null, keyHandler = null, onHome = false, updateReady = false;
 function show(render) {
@@ -743,8 +743,8 @@ function Home(root) {
       <div class="range-actions">
         <button class="btn primary" data-act="mix" id="mixbtn"></button>
         <button class="btn" data-act="unknown" id="unkbtn"></button>
-        <button class="btn" data-act="lookup">🔍 Tra từ</button>
-        <button class="btn" data-act="learn">🔤 Học phiên âm</button>
+        <button class="btn" data-act="learn">Học phiên âm</button>
+        <button class="btn" data-act="lookup">Tra từ</button>
       </div>
     </div>
     <h2 class="section">Chọn bài học</h2>
@@ -2005,13 +2005,6 @@ function say(text) {
 }
 // mỗi mục: [phiên âm, chữ ví dụ, pinyin ví dụ, cách đọc so với tiếng Việt]
 const PINYIN_LESSONS = [
-  ["tones", "Thanh điệu", "Tiếng Trung phổ thông có 4 thanh và 1 thanh nhẹ. Cùng âm \"ma\" nhưng khác thanh là khác nghĩa.", [
-    ["mā", "妈", "mā", "Thanh 1 (ˉ): cao và đều, giữ giọng ở mức cao như đang ngân. Gần thanh ngang tiếng Việt nhưng cao hơn. 妈 = mẹ."],
-    ["má", "麻", "má", "Thanh 2 (ˊ): đi từ giữa lên cao, giống thanh sắc tiếng Việt. 麻 = cây gai, tê."],
-    ["mǎ", "马", "mǎ", "Thanh 3 (ˇ): hạ xuống thấp rồi hơi lên lại, gần thanh hỏi. Nói nhanh thường chỉ hạ thấp giọng. 马 = ngựa."],
-    ["mà", "骂", "mà", "Thanh 4 (ˋ): rơi mạnh từ cao xuống thấp, nhanh và dứt khoát, như ra lệnh. 骂 = mắng."],
-    ["ma", "吗", "ma", "Thanh nhẹ (không dấu): đọc ngắn, nhẹ, không nhấn. 吗 = trợ từ hỏi (…không?)."],
-  ]],
   ["initials", "Thanh mẫu", "21 phụ âm đầu. Chú ý cặp không bật hơi / bật hơi (b–p, d–t, g–k, j–q, zh–ch, z–c): âm bật hơi đọc kèm một luồng hơi mạnh, đặt tay trước miệng sẽ thấy hơi phả ra.", [
     ["b", "爸", "bà", "Như \"p\" tiếng Việt, không bật hơi."],
     ["p", "怕", "pà", "Như \"p\" nhưng bật hơi mạnh."],
@@ -2072,6 +2065,13 @@ const PINYIN_LESSONS = [
     ["ün", "云", "yún", "ü + \"n\", gần \"uyn\"."],
     ["er", "二", "èr", "\"ơ\" rồi uốn đầu lưỡi lên (âm \"r\" cuối)."],
   ]],
+  ["tones", "Thanh điệu", "Tiếng Trung phổ thông có 4 thanh và 1 thanh nhẹ. Cùng âm \"ma\" nhưng khác thanh là khác nghĩa.", [
+    ["mā", "妈", "mā", "Thanh 1 (ˉ): cao và đều, giữ giọng ở mức cao như đang ngân. Gần thanh ngang tiếng Việt nhưng cao hơn. 妈 = mẹ."],
+    ["má", "麻", "má", "Thanh 2 (ˊ): đi từ giữa lên cao, giống thanh sắc tiếng Việt. 麻 = cây gai, tê."],
+    ["mǎ", "马", "mǎ", "Thanh 3 (ˇ): hạ xuống thấp rồi hơi lên lại, gần thanh hỏi. Nói nhanh thường chỉ hạ thấp giọng. 马 = ngựa."],
+    ["mà", "骂", "mà", "Thanh 4 (ˋ): rơi mạnh từ cao xuống thấp, nhanh và dứt khoát, như ra lệnh. 骂 = mắng."],
+    ["ma", "吗", "ma", "Thanh nhẹ (không dấu): đọc ngắn, nhẹ, không nhấn. 吗 = trợ từ hỏi (…không?)."],
+  ]],
 ];
 // quy tắc: [tiêu đề, giải thích, ví dụ [[chữ, pinyin đọc thực tế]]]
 const PINYIN_RULES = [
@@ -2083,7 +2083,7 @@ const PINYIN_RULES = [
 ];
 
 function LearnPinyin(root) {
-  let tab = "tones";
+  let tab = "initials";
   function render() {
     const lesson = PINYIN_LESSONS.find(l => l[0] === tab);
     const tabs = [...PINYIN_LESSONS.map(l => [l[0], l[1]]), ["rules", "Quy tắc đọc"]];
@@ -2096,13 +2096,13 @@ function LearnPinyin(root) {
           <button class="mode" data-say="${esc(hz)}">
             <h3 class="py" style="font-size:32px">${tab === "tones" ? pyHtml(label) : esc(label)}</h3>
             <p>${esc(tip)}</p>
-            <span class="foot"><span class="hz" style="font-size:24px">${esc(hz)}</span> ${pyHtml(py)} 🔊</span>
+            <span class="foot"><span class="hz" style="font-size:24px">${esc(hz)}</span> ${pyHtml(py)}</span>
           </button>`).join("")}</div>`
       : `<p class="muted" style="margin:0 0 16px">Pinyin viết theo thanh gốc của từng chữ, nhưng khi nói liền có vài chỗ đổi thanh. Bấm ví dụ để nghe.</p>
         ${PINYIN_RULES.map(([title, text, ex]) => `<div class="panel" style="text-align:left;margin:0 0 14px">
           <h3 style="margin:0 0 6px">${esc(title)}</h3><p style="margin:0 0 12px">${esc(text)}</p>
           <div class="toggles" style="margin:0">${ex.map(([hz, py]) =>
-            `<button class="chip" data-say="${esc(hz)}"><span class="hz">${esc(hz)}</span> ${pyHtml(py)} 🔊</button>`).join("")}</div>
+            `<button class="chip" data-say="${esc(hz)}"><span class="hz">${esc(hz)}</span> ${pyHtml(py)}</button>`).join("")}</div>
         </div>`).join("")}`}`;
   }
   root.onclick = e => {
