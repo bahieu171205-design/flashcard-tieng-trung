@@ -1,4 +1,4 @@
-const CACHE = "flashcard-zh-v19";
+const CACHE = "flashcard-zh-v20";
 const FILES = ["./", "./index.html", "./vocab.js", "./syllables.js", "./manifest.webmanifest",
                "./icons/icon-180.png", "./icons/icon-192.png", "./icons/icon-512.png"];
 
@@ -17,7 +17,8 @@ self.addEventListener("activate", e => {
 
 self.addEventListener("fetch", e => {
   const url = new URL(e.request.url);
-  if (e.request.method !== "GET" || url.origin !== location.origin) return;
+  // tiến độ trên máy chủ luôn lấy mới, không qua bộ nhớ đệm
+  if (e.request.method !== "GET" || url.origin !== location.origin || url.pathname.startsWith("/api/")) return;
   if (url.pathname.endsWith("/cvdict.txt")) {
     e.respondWith(caches.open(DICT_CACHE).then(async cache => {
       const cached = await cache.match(e.request, { ignoreSearch: true });

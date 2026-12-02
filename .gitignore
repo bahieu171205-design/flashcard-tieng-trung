@@ -8,3 +8,4 @@ Lỗi/
 __pycache__/
 progress.json
 progress.tmp
+data/
