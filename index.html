@@ -691,7 +691,7 @@ const pyHtml = py => toneRuns(py).map(([s, t]) => t === null ? esc(s) : `<span c
 const center = el => { const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
 
 // ================= điều hướng màn hình =================
-const APP_VERSION = 21;  // tăng mỗi lần sửa app (cùng với CACHE trong sw.js)
+const APP_VERSION = 22;  // tăng mỗi lần sửa app (cùng với CACHE trong sw.js)
 const app = $("#app");
 let cleanup = null, keyHandler = null, onHome = false, updateReady = false;
 function show(render) {
@@ -2364,11 +2364,54 @@ function saveTeacher(d) {
   markChanged();
 }
 
+const teacherScore = g => Math.round(g.results.reduce((s, r) => s + r.score, 0) / Math.max(1, g.results.length) * 10);
+// Thầy tự soạn bài kế tiếp (khi mở màn Thầy giáo và ngay sau khi chấm xong). Chỉ chạy một lần một lúc,
+// kể cả khi rời màn hình rồi quay lại; bài soạn xong được lưu thành bài đang làm.
+let teacherJob = null;
+const prepareAssignment = () => teacherJob = teacherJob || buildAssignment().finally(() => { teacherJob = null; });
+async function buildAssignment() {
+  const data = teacherData(), ws = rangeWords();
+  if (data.current) return;
+  const weak = new Set(data.history.slice(-3).flatMap(h => h.grade.weak_words));
+  // ưu tiên từ bài trước làm sai, rồi từ chưa thuộc, rồi các từ khác; tối đa 20 từ
+  const pick = [...sample(ws.filter(w => weak.has(w.hz))), ...sample(ws.filter(w => !weak.has(w.hz) && !isKnown(w))),
+                ...sample(ws.filter(w => !weak.has(w.hz) && isKnown(w)))].slice(0, 20);
+  const last = data.history[data.history.length - 1];
+  const a = await askTeacher(`Hãy ra một bài tập về nhà gồm đúng 6 câu cho học sinh, dùng chủ yếu các từ sau (chữ Hán | pinyin | nghĩa):
+${pick.map(w => `${w.hz} | ${w.py} | ${w.vi}`).join("\n")}
+${last ? `\nLần trước học sinh được ${teacherScore(last.grade)}/100. Nhận xét lần trước: ${last.grade.advice}` : ""}
+
+Yêu cầu:
+- Trộn các dạng: vi_zh (dịch câu tiếng Việt sang tiếng Trung), zh_vi (dịch câu tiếng Trung sang tiếng Việt), fill (điền một từ vào chỗ trống ___ trong câu tiếng Trung, ghi nghĩa tiếng Việt của câu), pinyin (viết pinyin có dấu thanh cho từ/câu chữ Hán), sentence (đặt một câu ngắn với từ cho sẵn).
+- Câu ngắn (3–10 chữ Hán), ngữ pháp sơ cấp. "prompt" ghi rõ yêu cầu bằng tiếng Việt kèm phần tiếng Trung cần làm.
+- "hint" là gợi ý rất ngắn (để trống nếu không cần). "answer_key" là đáp án mẫu (dạng sentence thì cho một câu mẫu).
+- "title" là tên bài ngắn gọn bằng tiếng Việt.`, ASSIGNMENT_SCHEMA);
+  if (!a.exercises?.length) throw new Error("Thầy chưa ra được câu nào. Thử lại nhé.");
+  const fresh = teacherData();  // đọc lại: trong lúc chờ có thể đã lưu thêm bài đã chấm
+  fresh.current = { assignment: a, answers: [], words: pick.map(w => w.hz) };
+  saveTeacher(fresh);
+}
+
 function Teacher(root) {
-  // lần đầu mở: cho chọn cách chạy thầy giáo trước
-  let data = teacherData(), view = !lsGet(PROVIDER_KEY) ? "key" : data.current ? "work" : "home", shown = null, busy = false;
+  // lần đầu mở: cho chọn cách chạy thầy giáo trước; sau đó vào là có bài làm ngay
+  let data = teacherData(), view = !lsGet(PROVIDER_KEY) ? "key" : data.current ? "work" : "auto";
+  let shown = null, busy = false, prepErr = "", alive = true;
   const st = store.settings;
-  const scoreOf = g => Math.round(g.results.reduce((s, r) => s + r.score, 0) / Math.max(1, g.results.length) * 10);
+  const scoreOf = teacherScore;
+  const canTeach = () => rangeWords().length && (provider() !== "claude" || lsGet(APIKEY_KEY));
+  function prepare() {
+    if (data.current || !canTeach()) return;
+    prepErr = "";
+    prepareAssignment().then(() => { data = teacherData(); if (view === "auto" && data.current) view = "work"; },
+                             e => { prepErr = e.message; })
+      .then(() => { if (alive) render(); });
+  }
+  // nút / trạng thái của bài kế tiếp
+  const nextBlock = () => teacherJob ? `<span class="muted">Thầy đang soạn bài tiếp theo… (khoảng 10–40 giây)</span>`
+    : data.current ? `<button class="btn primary" data-act="work">Làm bài tiếp →</button>`
+    : prepErr ? `<span class="no">${esc(prepErr)}</span> <button class="btn" data-act="new">Thử lại</button>`
+    : !rangeWords().length ? `<span class="muted">Phạm vi bài đang chọn không có từ nào. Đổi phạm vi ở màn chính.</span>`
+    : `<button class="btn primary" data-act="new">Giao bài mới</button>`;
 
   function render(msg = "") {
     const hasKey = !!lsGet(APIKEY_KEY), prov = provider();
@@ -2390,7 +2433,7 @@ function Teacher(root) {
           </ol>
           <div class="row" style="justify-content:flex-start">
             <button class="btn primary" data-act="check">Kiểm tra kết nối</button>
-            <button class="btn ghost" data-act="home">Xong</button>
+            <button class="btn ghost" data-act="done">Xong</button>
           </div>`
         : `
           <p class="msg" style="text-align:left">Claude chấm chính xác và giải thích tốt hơn, nhưng cần khóa API tạo tại
@@ -2399,9 +2442,19 @@ function Teacher(root) {
           <input class="text-input" id="key" type="password" autocomplete="off" placeholder="${hasKey ? "Đã lưu khóa — dán khóa mới để thay" : "sk-ant-…"}" value="">
           <div class="row" style="justify-content:flex-start;margin-top:12px">
             <button class="btn primary" data-act="savekey">Lưu khóa</button>
-            ${hasKey ? `<button class="btn ghost" data-act="delkey">Xóa khóa đã lưu</button><button class="btn ghost" data-act="home">Xong</button>` : ""}
+            ${hasKey ? `<button class="btn ghost" data-act="delkey">Xóa khóa đã lưu</button><button class="btn ghost" data-act="done">Xong</button>` : ""}
           </div>`}
         </div>`;
+    } else if (view === "auto") {
+      body = `<div class="panel">
+          <h2>${prepErr ? "Thầy chưa soạn được bài" : "Thầy đang soạn bài cho bạn…"}</h2>
+          <p class="msg">${prepErr ? "" : `Bài gồm 6 câu từ ${st.from === st.to ? `bài ${st.from}` : `bài ${st.from}–${st.to}`},
+            ưu tiên từ bạn chưa thuộc và từ bài trước làm sai. Chờ khoảng 10–40 giây.`}</p>
+          <div class="row">${nextBlock()}</div>
+          <div class="row" style="margin-top:12px">
+            <button class="btn ghost" data-act="home">Xem các bài đã làm</button>
+            <button class="btn ghost" data-act="key">Cách chạy: ${prov === "claude" ? "Claude" : "Qwen trên máy"} (đổi)</button>
+          </div></div>`;
     } else if (view === "work") {
       const a = data.current.assignment;
       body = `<h2 class="section" style="margin-top:0">${esc(a.title)}</h2>
@@ -2436,17 +2489,16 @@ function Teacher(root) {
           <h3 style="margin:0 0 6px">Lời khuyên của thầy</h3><p style="margin:0">${esc(g.advice)}</p>
           ${g.weak_words.length ? `<p style="margin:10px 0 0">Từ cần ôn: <span class="hz">${g.weak_words.map(esc).join("、")}</span></p>` : ""}
         </div>
-        <div class="row"><button class="btn primary" data-act="new">Giao bài mới</button>
+        <div class="row">${nextBlock()}
           <button class="btn ghost" data-act="home">Xem các bài đã làm</button></div>`;
     } else {
       const ws = rangeWords();
       body = `<div class="panel" style="text-align:left">
-          <h2>Giao bài mới</h2>
-          <p class="msg">Thầy sẽ ra 6 câu (dịch, điền từ, viết pinyin, đặt câu) từ các từ của
+          <h2>Bài tập của thầy</h2>
+          <p class="msg">Thầy tự giao 6 câu (dịch, điền từ, viết pinyin, đặt câu) từ các từ của
             <b>${st.from === st.to ? `bài ${st.from}` : `bài ${st.from}–${st.to}`}</b> (${ws.length} từ), ưu tiên từ bạn chưa thuộc
             và từ bài trước làm sai. Đổi phạm vi bài ở màn chính.</p>
-          <div class="row" style="justify-content:flex-start">
-            <button class="btn primary" data-act="new" ${ws.length ? "" : "disabled"}>Nhờ thầy giao bài</button>
+          <div class="row" style="justify-content:flex-start">${nextBlock()}
             <button class="btn ghost" data-act="key">Cách chạy: ${prov === "claude" ? "Claude" : "Qwen trên máy"} (đổi)</button>
           </div></div>
         <h2 class="section">Các bài đã làm</h2>
@@ -2465,31 +2517,6 @@ function Teacher(root) {
     $("#msg", root).innerHTML = `<span class="muted">${text}</span>`;
   }
   const fail = e => { busy = false; render(`<span class="no">${esc(e.message)}</span>`); };
-
-  async function newAssignment() {
-    const ws = rangeWords();
-    const weak = new Set(data.history.slice(-3).flatMap(h => h.grade.weak_words));
-    // ưu tiên từ bài trước làm sai, rồi từ chưa thuộc, rồi các từ khác; tối đa 20 từ
-    const pick = [...sample(ws.filter(w => weak.has(w.hz))), ...sample(ws.filter(w => !weak.has(w.hz) && !isKnown(w))),
-                  ...sample(ws.filter(w => !weak.has(w.hz) && isKnown(w)))].slice(0, 20);
-    const last = data.history[data.history.length - 1];
-    wait("Thầy đang soạn bài… (khoảng 10–30 giây)");
-    try {
-      const a = await askTeacher(`Hãy ra một bài tập về nhà gồm đúng 6 câu cho học sinh, dùng chủ yếu các từ sau (chữ Hán | pinyin | nghĩa):
-${pick.map(w => `${w.hz} | ${w.py} | ${w.vi}`).join("\n")}
-${last ? `\nLần trước học sinh được ${scoreOf(last.grade)}/100. Nhận xét lần trước: ${last.grade.advice}` : ""}
-
-Yêu cầu:
-- Trộn các dạng: vi_zh (dịch câu tiếng Việt sang tiếng Trung), zh_vi (dịch câu tiếng Trung sang tiếng Việt), fill (điền một từ vào chỗ trống ___ trong câu tiếng Trung, ghi nghĩa tiếng Việt của câu), pinyin (viết pinyin có dấu thanh cho từ/câu chữ Hán), sentence (đặt một câu ngắn với từ cho sẵn).
-- Câu ngắn (3–10 chữ Hán), ngữ pháp sơ cấp. "prompt" ghi rõ yêu cầu bằng tiếng Việt kèm phần tiếng Trung cần làm.
-- "hint" là gợi ý rất ngắn (để trống nếu không cần). "answer_key" là đáp án mẫu (dạng sentence thì cho một câu mẫu).
-- "title" là tên bài ngắn gọn bằng tiếng Việt.`, ASSIGNMENT_SCHEMA);
-      if (!a.exercises?.length) throw new Error("Thầy chưa ra được câu nào. Thử lại nhé.");
-      data.current = { assignment: a, answers: [], words: pick.map(w => w.hz) };
-      saveTeacher(data);
-      busy = false; view = "work"; render();
-    } catch (e) { fail(e); }
-  }
 
   async function submit() {
     const cur = data.current, ex = cur.assignment.exercises;
@@ -2516,6 +2543,8 @@ Bài làm của học sinh: ${(cur.answers[i] || "").trim() || "(bỏ trống)"}
       saveTeacher(data);
       sfx(scoreOf(g) >= 80 ? "level" : "end");
       busy = false; shown = h; view = "result"; render();
+      prepare();  // trong lúc xem kết quả, thầy soạn luôn bài tiếp theo
+      render();
     } catch (e) { fail(e); }
   }
 
@@ -2537,10 +2566,12 @@ Bài làm của học sinh: ${(cur.answers[i] || "").trim() || "(bỏ trống)"}
       const k = $("#key", root).value.trim();
       if (!k.startsWith("sk-ant-")) return render(`<span class="no">Khóa API của Anthropic bắt đầu bằng "sk-ant-".</span>`);
       lsSet(APIKEY_KEY, k); lsSet(PROVIDER_KEY, "claude");
-      view = data.current ? "work" : "home"; render(`<span class="ok">Đã lưu khóa.</span>`);
+      start();
     } else if (act === "delkey") { lsSet(APIKEY_KEY, null); view = "key"; render(); }
     else if (act === "key") { view = "key"; render(); }
-    else if (act === "home") { lsSet(PROVIDER_KEY, provider()); view = data.current ? "work" : "home"; render(); }
+    else if (act === "done") { lsSet(PROVIDER_KEY, provider()); start(); }
+    else if (act === "home") { view = "home"; render(); }
+    else if (act === "work" || act === "new") start();
     else if (act === "check") {
       const msg = $("#msg", root);
       msg.innerHTML = `<span class="muted">Đang kiểm tra…</span>`;
@@ -2552,15 +2583,23 @@ Bài làm của học sinh: ${(cur.answers[i] || "").trim() || "(bỏ trống)"}
         if (!names.some(n => n === OLLAMA_MODEL || n.startsWith(OLLAMA_MODEL + "-")))
           throw new Error(`Ollama đã chạy nhưng chưa có mô hình. Chạy: ollama pull ${OLLAMA_MODEL}`);
         lsSet(PROVIDER_KEY, "ollama");
-        msg.innerHTML = `<span class="ok">Kết nối tốt! Bấm "Xong" rồi nhờ thầy giao bài.</span>`;
+        msg.innerHTML = `<span class="ok">Kết nối tốt! Bấm "Xong" để thầy giao bài.</span>`;
       }).catch(err => { msg.innerHTML = `<span class="no">${esc(err.message)}</span>`; });
     }
-    else if (act === "new") newAssignment();
     else if (act === "submit") submit();
-    else if (act === "drop" && confirm("Bỏ bài đang làm?")) { data.current = null; saveTeacher(data); view = "home"; render(); }
+    else if (act === "drop" && confirm("Bỏ bài này? Thầy sẽ giao bài khác.")) { data.current = null; saveTeacher(data); start(); }
   };
+  // vào bài đang có, hoặc chờ thầy soạn bài mới
+  function start() {
+    data = teacherData();
+    view = data.current ? "work" : "auto";
+    prepare();
+    render();
+  }
   keyHandler = e => { if (e.key === "Escape" && !busy) show(Home); };
   render();
+  if (view === "auto") prepare();
+  return () => { alive = false; };
 }
 
 // ================= kết quả =================
