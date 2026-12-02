@@ -15,6 +15,8 @@ import re
 import secrets
 import threading
 import time
+import urllib.error
+import urllib.request
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -24,6 +26,10 @@ DATA = ROOT / "data"
 USERS_FILE = DATA / "users.json"
 MAX_BODY = 2 * 1024 * 1024  # tiến độ thật chỉ vài chục KB
 USER_RE = re.compile(r"^[a-z0-9_]{3,32}$")
+# thầy giáo AI miễn phí: Ollama chạy mô hình trên chính máy này; app gọi qua /api/ai để
+# không vướng CORS và để điện thoại trong cùng mạng cũng dùng được
+OLLAMA_URL = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
+OLLAMA_DOWN = "Chưa bật Ollama trên máy tính. Hãy mở ứng dụng Ollama (hoặc chạy: ollama serve) rồi thử lại."
 _lock = threading.Lock()
 
 
@@ -98,8 +104,31 @@ class Handler(SimpleHTTPRequestHandler):
             return str(ROOT / "__not_found__")
         return super().translate_path(path)
 
+    def _ollama(self, method, path, body=None):
+        """Chuyển yêu cầu tới Ollama và trả nguyên kết quả (kể cả lỗi như chưa tải mô hình)."""
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(OLLAMA_URL + path, data=data, method=method,
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=300) as r:
+                status, raw = r.status, r.read()
+        except urllib.error.HTTPError as e:
+            status, raw = e.code, e.read()
+        except (urllib.error.URLError, TimeoutError, ConnectionError):
+            return self._json(502, {"error": OLLAMA_DOWN})
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
     # ---------- API ----------
     def do_POST(self):
+        if self.path == "/api/ai":
+            body = self._body()
+            if body is None:
+                return self._json(400, {"error": "Dữ liệu gửi lên không hợp lệ"})
+            return self._ollama("POST", "/api/chat", body)
         if self.path not in ("/api/register", "/api/login"):
             return self._json(404, {"error": "Không có đường dẫn này"})
         body = self._body()
@@ -128,6 +157,8 @@ class Handler(SimpleHTTPRequestHandler):
         return self._json(200, {"user": user, "token": token})
 
     def do_GET(self):
+        if self.path == "/api/ai/models":  # danh sách mô hình đã tải, để app kiểm tra kết nối
+            return self._ollama("GET", "/api/tags")
         if self.path.split("?")[0] != "/api/progress":
             return super().do_GET()
         user = self._auth_user()

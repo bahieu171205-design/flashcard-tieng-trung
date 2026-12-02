@@ -691,7 +691,7 @@ const pyHtml = py => toneRuns(py).map(([s, t]) => t === null ? esc(s) : `<span c
 const center = el => { const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
 
 // ================= điều hướng màn hình =================
-const APP_VERSION = 20;  // tăng mỗi lần sửa app (cùng với CACHE trong sw.js)
+const APP_VERSION = 21;  // tăng mỗi lần sửa app (cùng với CACHE trong sw.js)
 const app = $("#app");
 let cleanup = null, keyHandler = null, onHome = false, updateReady = false;
 function show(render) {
@@ -2298,7 +2298,34 @@ const GRADE_SCHEMA = {
   },
 };
 
-async function askTeacher(prompt, schema) {
+// Thầy giáo chạy bằng Qwen trên máy (Ollama, miễn phí) hoặc Claude (khóa API, trả phí)
+const PROVIDER_KEY = "flashcard-zh-ai";
+const OLLAMA_MODEL = "qwen2.5:7b";
+const provider = () => lsGet(PROVIDER_KEY) || "ollama";
+const askTeacher = (prompt, schema) => provider() === "claude" ? askClaude(prompt, schema) : askOllama(prompt, schema);
+
+async function askOllama(prompt, schema) {
+  let r;
+  try {
+    r = await fetch("/api/ai", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: OLLAMA_MODEL, stream: false, format: schema, options: { temperature: 0.4 },
+        messages: [{ role: "system", content: TEACHER_SYSTEM },
+                   { role: "user", content: `${prompt}\n\nChỉ trả lời bằng JSON đúng cấu trúc đã cho.` }],
+      }),
+    });
+  } catch (e) { throw new Error("Không kết nối được máy chủ. Hãy mở app bằng lệnh: python server.py"); }
+  const j = await r.json().catch(() => null);
+  if (!j) throw new Error(r.status === 404 || r.status === 501 ? "Máy chủ chưa chạy. Hãy mở app bằng lệnh: python server.py" : `Lỗi máy chủ (${r.status})`);
+  if (!r.ok) {
+    if (/not found/i.test(j.error || "")) throw new Error(`Chưa tải mô hình. Mở cửa sổ lệnh và chạy: ollama pull ${OLLAMA_MODEL}`);
+    throw new Error(j.error || `Ollama báo lỗi (${r.status})`);
+  }
+  try { return JSON.parse(j.message?.content || ""); } catch (e) { throw new Error("Thầy AI trả lời sai định dạng. Thử lại nhé."); }
+}
+
+async function askClaude(prompt, schema) {
   const apiKey = lsGet(APIKEY_KEY);
   if (!apiKey) throw new Error("Chưa nhập khóa API.");
   let sdk;
@@ -2338,25 +2365,43 @@ function saveTeacher(d) {
 }
 
 function Teacher(root) {
-  let data = teacherData(), view = data.current ? "work" : "home", shown = null, busy = false;
+  // lần đầu mở: cho chọn cách chạy thầy giáo trước
+  let data = teacherData(), view = !lsGet(PROVIDER_KEY) ? "key" : data.current ? "work" : "home", shown = null, busy = false;
   const st = store.settings;
   const scoreOf = g => Math.round(g.results.reduce((s, r) => s + r.score, 0) / Math.max(1, g.results.length) * 10);
 
   function render(msg = "") {
-    const hasKey = !!lsGet(APIKEY_KEY);
+    const hasKey = !!lsGet(APIKEY_KEY), prov = provider();
     let body;
-    if (!hasKey || view === "key") {
+    if (view === "key" || (prov === "claude" && !hasKey)) {
       body = `<div class="panel" style="text-align:left">
-        <h2>Kết nối thầy giáo AI</h2>
-        <p class="msg">Thầy giáo dùng Claude của Anthropic để ra bài và chữa bài. Tạo khóa API tại
-          <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">console.anthropic.com</a>
-          rồi dán vào đây. Khóa chỉ lưu trên máy này (không gửi lên máy chủ lưu tiến độ), mỗi lần ra bài và chữa bài
-          sẽ tính phí vào tài khoản Anthropic của bạn.</p>
-        <input class="text-input" id="key" type="password" autocomplete="off" placeholder="sk-ant-…" value="">
-        <div class="row" style="justify-content:flex-start;margin-top:12px">
-          <button class="btn primary" data-act="savekey">Lưu khóa</button>
-          ${hasKey ? `<button class="btn ghost" data-act="delkey">Xóa khóa đã lưu</button><button class="btn ghost" data-act="home">Hủy</button>` : ""}
-        </div></div>`;
+        <h2>Chọn cách chạy thầy giáo AI</h2>
+        <div class="toggles" style="margin:10px 0 16px">
+          <button class="chip" data-prov="ollama" aria-pressed="${prov === "ollama"}">Qwen trên máy · miễn phí</button>
+          <button class="chip" data-prov="claude" aria-pressed="${prov === "claude"}">Claude · trả phí</button>
+        </div>
+        ${prov === "ollama" ? `
+          <p class="msg" style="text-align:left">Thầy chạy bằng mô hình Qwen ngay trên máy tính của bạn qua Ollama: miễn phí,
+            không cần mạng, bài làm không gửi đi đâu. Cài một lần:</p>
+          <ol style="margin:0 0 12px;padding-left:22px;line-height:1.7">
+            <li>Tải và cài Ollama tại <a href="https://ollama.com/download" target="_blank" rel="noopener">ollama.com/download</a>.</li>
+            <li>Mở cửa sổ lệnh (PowerShell) và chạy: <code>ollama pull ${OLLAMA_MODEL}</code> (tải khoảng 4,7 GB).</li>
+            <li>Mở app bằng <code>python server.py</code> như thường lệ, rồi bấm "Kiểm tra kết nối".</li>
+          </ol>
+          <div class="row" style="justify-content:flex-start">
+            <button class="btn primary" data-act="check">Kiểm tra kết nối</button>
+            <button class="btn ghost" data-act="home">Xong</button>
+          </div>`
+        : `
+          <p class="msg" style="text-align:left">Claude chấm chính xác và giải thích tốt hơn, nhưng cần khóa API tạo tại
+            <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">console.anthropic.com</a>
+            và tính phí mỗi lần ra bài, chữa bài. Khóa chỉ lưu trên máy này (không gửi lên máy chủ lưu tiến độ).</p>
+          <input class="text-input" id="key" type="password" autocomplete="off" placeholder="${hasKey ? "Đã lưu khóa — dán khóa mới để thay" : "sk-ant-…"}" value="">
+          <div class="row" style="justify-content:flex-start;margin-top:12px">
+            <button class="btn primary" data-act="savekey">Lưu khóa</button>
+            ${hasKey ? `<button class="btn ghost" data-act="delkey">Xóa khóa đã lưu</button><button class="btn ghost" data-act="home">Xong</button>` : ""}
+          </div>`}
+        </div>`;
     } else if (view === "work") {
       const a = data.current.assignment;
       body = `<h2 class="section" style="margin-top:0">${esc(a.title)}</h2>
@@ -2402,7 +2447,7 @@ function Teacher(root) {
             và từ bài trước làm sai. Đổi phạm vi bài ở màn chính.</p>
           <div class="row" style="justify-content:flex-start">
             <button class="btn primary" data-act="new" ${ws.length ? "" : "disabled"}>Nhờ thầy giao bài</button>
-            <button class="btn ghost" data-act="key">Đổi khóa API</button>
+            <button class="btn ghost" data-act="key">Cách chạy: ${prov === "claude" ? "Claude" : "Qwen trên máy"} (đổi)</button>
           </div></div>
         <h2 class="section">Các bài đã làm</h2>
         ${data.history.length ? `<div class="table-wrap"><table><tbody>${[...data.history].reverse().map(h =>
@@ -2487,13 +2532,29 @@ Bài làm của học sinh: ${(cur.answers[i] || "").trim() || "(bỏ trống)"}
     const act = b.dataset.act;
     if (act === "back") return show(Home);
     if (busy) return;
+    if (b.dataset.prov) { lsSet(PROVIDER_KEY, b.dataset.prov); return render(); }
     if (act === "savekey") {
       const k = $("#key", root).value.trim();
       if (!k.startsWith("sk-ant-")) return render(`<span class="no">Khóa API của Anthropic bắt đầu bằng "sk-ant-".</span>`);
-      lsSet(APIKEY_KEY, k); view = data.current ? "work" : "home"; render(`<span class="ok">Đã lưu khóa.</span>`);
+      lsSet(APIKEY_KEY, k); lsSet(PROVIDER_KEY, "claude");
+      view = data.current ? "work" : "home"; render(`<span class="ok">Đã lưu khóa.</span>`);
     } else if (act === "delkey") { lsSet(APIKEY_KEY, null); view = "key"; render(); }
     else if (act === "key") { view = "key"; render(); }
-    else if (act === "home") { view = "home"; render(); }
+    else if (act === "home") { lsSet(PROVIDER_KEY, provider()); view = data.current ? "work" : "home"; render(); }
+    else if (act === "check") {
+      const msg = $("#msg", root);
+      msg.innerHTML = `<span class="muted">Đang kiểm tra…</span>`;
+      fetch("/api/ai/models").then(async r => {
+        const j = await r.json().catch(() => null);
+        if (!j) throw new Error("Máy chủ chưa chạy. Hãy mở app bằng lệnh: python server.py");
+        if (!r.ok) throw new Error(j.error || `Lỗi (${r.status})`);
+        const names = (j.models || []).map(m => m.name);
+        if (!names.some(n => n === OLLAMA_MODEL || n.startsWith(OLLAMA_MODEL + "-")))
+          throw new Error(`Ollama đã chạy nhưng chưa có mô hình. Chạy: ollama pull ${OLLAMA_MODEL}`);
+        lsSet(PROVIDER_KEY, "ollama");
+        msg.innerHTML = `<span class="ok">Kết nối tốt! Bấm "Xong" rồi nhờ thầy giao bài.</span>`;
+      }).catch(err => { msg.innerHTML = `<span class="no">${esc(err.message)}</span>`; });
+    }
     else if (act === "new") newAssignment();
     else if (act === "submit") submit();
     else if (act === "drop" && confirm("Bỏ bài đang làm?")) { data.current = null; saveTeacher(data); view = "home"; render(); }
