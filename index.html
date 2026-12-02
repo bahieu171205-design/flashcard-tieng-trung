@@ -463,6 +463,28 @@
   .text-input:focus { outline: none; border-color: var(--accent); }
   .text-input.right { border-color: var(--good); background: var(--good-soft); }
   .text-input.wrong { border-color: var(--bad); background: var(--bad-soft); }
+  .write-head { text-align: center; display: grid; gap: 6px; justify-items: center; }
+  .write-chars { display: flex; gap: 6px; }
+  .write-chars span { width: 44px; height: 44px; border: 2px dashed var(--line); border-radius: 10px;
+    display: grid; place-items: center; font-size: 30px; }
+  .write-chars .now { border: 2px solid var(--accent); }
+  .write-chars .done { border-style: solid; color: var(--good); }
+  .write-head .say { min-height: 32px; padding: 2px 10px; font-size: 14px; vertical-align: middle; }
+  /* ô 米字格: lưới vẽ bằng nền, canvas chỉ chứa nét viết */
+  .write-pad { position: relative; width: min(100%, 440px, 56vh); aspect-ratio: 1; margin: 14px auto 0;
+    background: var(--surface); border: 2px solid var(--line); border-radius: 18px; overflow: hidden;
+    background-image: linear-gradient(var(--line), var(--line)), linear-gradient(var(--line), var(--line)),
+      linear-gradient(to top right, transparent calc(50% - .5px), var(--line) 50%, transparent calc(50% + .5px)),
+      linear-gradient(to top left, transparent calc(50% - .5px), var(--line) 50%, transparent calc(50% + .5px));
+    background-size: 100% 1px, 1px 100%, 100% 100%, 100% 100%; background-position: center; background-repeat: no-repeat;
+    -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  .write-pad canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
+  .guide { position: absolute; inset: 0; display: grid; place-items: center; font-size: min(340px, 43vh);
+    line-height: 1; color: var(--muted); opacity: 0; pointer-events: none; transition: opacity .2s ease; }
+  .guide.hint { opacity: .22; }
+  .guide.right { opacity: .35; color: var(--good); }
+  .guide.wrong { opacity: .45; color: var(--bad); }
+  .write-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 14px; }
   .type-row { max-width: 820px; margin: 18px auto 0; display: flex; gap: 10px; }
   td.src { color: var(--muted); font-size: 13px; white-space: nowrap; }
 
@@ -698,7 +720,7 @@ const pyHtml = py => toneRuns(py).map(([s, t]) => t === null ? esc(s) : `<span c
 const center = el => { const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
 
 // ================= điều hướng màn hình =================
-const APP_VERSION = 23;  // tăng mỗi lần sửa app (cùng với CACHE trong sw.js)
+const APP_VERSION = 24;  // tăng mỗi lần sửa app (cùng với CACHE trong sw.js)
 const app = $("#app");
 let cleanup = null, keyHandler = null, onHome = false, updateReady = false;
 function show(render) {
@@ -903,6 +925,7 @@ const MODES = [
   ["rain", "雨", "Mưa chữ", "Chữ Hán rơi xuống — chạm đúng chữ mang nghĩa ở dưới trước khi chạm đất.", "--good"],
   ["speak", "说", "Luyện nói", "Đọc to từng từ vào micro, máy nghe xem bạn đọc đúng chưa. Có giọng mẫu để nghe.", "--t4"],
   ["type", "拼", "Gõ pinyin", "Nhìn chữ Hán, gõ pinyin có thanh điệu (vd ni3hao3 hoặc nǐ hǎo). 3 mạng, cộng điểm combo.", "--t2"],
+  ["write", "写", "Luyện viết", "Tự tay viết chữ Hán vào ô, máy so với chữ mẫu và chấm điểm. Dùng tốt với Apple Pencil.", "--t3"],
   ["list", "表", "Danh sách từ", "Xem toàn bộ từ của bài: chữ Hán, pinyin, Hán Việt và nghĩa.", "--muted"],
 ];
 
@@ -946,6 +969,7 @@ function Mode(root, title, all, scope, pool) {
     else if (mode === "rain") show(r => Rain(r, title, ws, pool, scope, back));
     else if (mode === "speak") show(r => Speak(r, title, ws, scope, back));
     else if (mode === "type") show(r => TypePinyin(r, title, ws, scope, back));
+    else if (mode === "write") show(r => Write(r, title, ws, scope, back));
     else show(r => List(r, title, ws, back));
   };
   keyHandler = e => { if (e.key === "Escape") show(Home); };
@@ -1924,6 +1948,292 @@ function TypePinyin(root, title, words, scope, back) {
   };
   next();
   return () => { done = true; clearTimeout(timer); };
+}
+
+// ================= luyện viết =================
+// Chấm bằng hình dạng: đưa nét viết và chữ mẫu (vẽ bằng font) về cùng khung, chia lưới 32×32,
+// rồi so phần trùng nhau (có nới 2 ô cho chữ viết tay lệch). Không biết thứ tự nét.
+// shortcut: không chấm thứ tự nét và chữ chỉ hơn/kém một nét ngắn (大/天) có thể lọt; muốn chặt hơn
+// thì cần dữ liệu nét chữ (vd Make Me a Hanzi)
+const INK_N = 32, INK_S = 128;
+function inkGrid(paint) {
+  const c = document.createElement("canvas");
+  c.width = c.height = INK_S;
+  const g = c.getContext("2d", { willReadFrequently: true });
+  paint(g);
+  const a = g.getImageData(0, 0, INK_S, INK_S).data, out = new Uint8Array(INK_N * INK_N);
+  const k = INK_S / INK_N;
+  for (let y = 0; y < INK_S; y++) for (let x = 0; x < INK_S; x++)
+    if (a[(y * INK_S + x) * 4 + 3] > 80) out[((y / k) | 0) * INK_N + ((x / k) | 0)] = 1;
+  return out;
+}
+// khung vừa khít phần có mực, giữ tỉ lệ, đặt giữa (viết to/nhỏ/lệch vẫn chấm được)
+const fitBox = (x0, y0, x1, y1) => {
+  const s = INK_S * .84 / Math.max(x1 - x0, y1 - y0, 1e-6);
+  return [s, (INK_S - (x1 - x0) * s) / 2 - x0 * s, (INK_S - (y1 - y0) * s) / 2 - y0 * s];
+};
+function glyphGrid(ch) {
+  const raw = document.createElement("canvas");
+  raw.width = raw.height = 256;
+  const g = raw.getContext("2d", { willReadFrequently: true });
+  g.font = `200px ${css("--hz")}`;
+  g.textAlign = "center"; g.textBaseline = "middle";
+  g.fillText(ch, 128, 128);
+  const a = g.getImageData(0, 0, 256, 256).data;
+  let x0 = 256, y0 = 256, x1 = -1, y1 = -1;
+  for (let y = 0; y < 256; y++) for (let x = 0; x < 256; x++)
+    if (a[(y * 256 + x) * 4 + 3] > 80) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+  if (x1 < 0) return null;
+  const [s, dx, dy] = fitBox(x0, y0, x1 + 1, y1 + 1);
+  return inkGrid(g2 => g2.drawImage(raw, x0, y0, x1 + 1 - x0, y1 + 1 - y0, x0 * s + dx, y0 * s + dy, (x1 + 1 - x0) * s, (y1 + 1 - y0) * s));
+}
+function strokesGrid(strokes) {
+  const pts = strokes.flat();
+  if (!pts.length) return null;
+  const xs = pts.map(p => p.x), ys = pts.map(p => p.y);
+  const [s, dx, dy] = fitBox(Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys));
+  return inkGrid(g => {
+    g.lineCap = g.lineJoin = "round"; g.lineWidth = 9; g.strokeStyle = "#000"; g.fillStyle = "#000";
+    for (const st of strokes) {
+      g.beginPath();
+      st.forEach((p, i) => g[i ? "lineTo" : "moveTo"](p.x * s + dx, p.y * s + dy));
+      if (st.length === 1) { g.arc(st[0].x * s + dx, st[0].y * s + dy, 4.5, 0, 7); g.fill(); } else g.stroke();
+    }
+  });
+}
+const dilate1 = m => m.map((_, i) => {
+  const x = i % INK_N, y = (i / INK_N) | 0;
+  for (let j = -1; j <= 1; j++) for (let k = -1; k <= 1; k++) {
+    const xx = x + k, yy = y + j;
+    if (xx >= 0 && yy >= 0 && xx < INK_N && yy < INK_N && m[yy * INK_N + xx]) return 1;
+  }
+  return 0;
+});
+const dilate = m => dilate1(dilate1(m));
+// 0–1: điểm thấp hơn trong "phủ hết chữ mẫu" (thiếu nét) và "không vẽ thừa ra ngoài" (thừa nét)
+function inkScore(target, user) {
+  if (!target || !user) return 0;
+  const dt = dilate(target), du = dilate(user);
+  let t = 0, tc = 0, u = 0, uc = 0;
+  for (let i = 0; i < target.length; i++) {
+    if (target[i]) { t++; if (du[i]) tc++; }
+    if (user[i]) { u++; if (dt[i]) uc++; }
+  }
+  const cover = tc / Math.max(1, t), prec = uc / Math.max(1, u);
+  return Math.min(cover, prec);
+}
+const WRITE_PASS = .8;
+
+// Ô viết: chuột, ngón tay, bút (Apple Pencil: nét đậm nhạt theo lực nhấn, thấy bút thì bỏ qua chạm tay)
+let penSeen = false;
+function InkPad(canvas, onChange) {
+  const g = canvas.getContext("2d");
+  let strokes = [], cur = null, active = null, size = 0;
+  const color = () => css("--ink");
+  function fit() {
+    const r = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+    size = r.width;
+    canvas.width = canvas.height = Math.round(size * dpr);
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    redraw();
+  }
+  const width = p => size * .034 * p.w;
+  function seg(a, b) {
+    g.strokeStyle = color(); g.lineCap = g.lineJoin = "round";
+    g.lineWidth = (width(a) + width(b)) / 2;
+    g.beginPath(); g.moveTo(a.x * size, a.y * size); g.lineTo(b.x * size, b.y * size); g.stroke();
+  }
+  function dot(p) {
+    g.fillStyle = color();
+    g.beginPath(); g.arc(p.x * size, p.y * size, width(p) / 2, 0, 7); g.fill();
+  }
+  function redraw() {
+    g.clearRect(0, 0, size, size);
+    for (const st of strokes) st.length === 1 ? dot(st[0]) : st.slice(1).forEach((p, i) => seg(st[i], p));
+  }
+  const point = e => {
+    const r = canvas.getBoundingClientRect();
+    // bút: lực nhấn 0–1 → độ đậm; chuột/ngón tay không có lực thật nên để cố định
+    const w = e.pointerType === "pen" ? .45 + Math.min(1, e.pressure || .5) * 1.1 : 1;
+    return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height, w };
+  };
+  canvas.addEventListener("pointerdown", e => {
+    if (e.pointerType === "pen") penSeen = true;
+    if (active !== null || (penSeen && e.pointerType === "touch") || e.button > 0) return;
+    e.preventDefault();
+    active = e.pointerId;
+    cur = [point(e)];
+    strokes.push(cur);
+    dot(cur[0]);
+    try { canvas.setPointerCapture(e.pointerId); } catch {}  // kéo ra ngoài ô vẫn nhận nét
+  });
+  canvas.addEventListener("pointermove", e => {
+    if (e.pointerId !== active) return;
+    e.preventDefault();
+    // lấy cả các điểm trình duyệt gộp lại giữa 2 khung hình: nét bút mượt hơn
+    const evs = e.getCoalescedEvents?.() || [];
+    for (const ev of evs.length ? evs : [e]) {
+      const p = point(ev), last = cur[cur.length - 1];
+      if (Math.hypot(p.x - last.x, p.y - last.y) < .002) continue;
+      cur.push(p);
+      seg(last, p);
+    }
+  });
+  const end = e => {
+    if (e.pointerId !== active) return;
+    active = null; cur = null;
+    onChange();
+  };
+  canvas.addEventListener("pointerup", end);
+  canvas.addEventListener("pointercancel", end);
+  const ro = new ResizeObserver(fit);
+  ro.observe(canvas);
+  return {
+    get strokes() { return strokes; },
+    undo() { strokes.pop(); redraw(); onChange(); },
+    clear() { strokes = []; redraw(); onChange(); },
+    stop() { ro.disconnect(); },
+  };
+}
+
+function Write(root, title, words, scope, back) {
+  const deck = sample(words.filter(w => [...w.hz].some(c => hanOnly(c))));
+  const st = store.settings;
+  let idx = -1, ci = 0, chars = [], q, score = 0, correct = 0, wrong = [], missed = false;
+  let checked = false, hinted = false, timer = 0, done = false;
+
+  root.innerHTML = `
+    <div class="gamebar">
+      <div class="left"><button class="btn ghost" data-act="back">← Thoát</button>
+        <div class="info"><b>${esc(title)}</b><span id="qpos"></span></div></div>
+      <div class="score"><b id="score">0</b><span>điểm</span></div>
+      <div class="right"><button class="chip" data-act="trace" id="trace"></button></div>
+    </div>
+    <div class="write-head" id="head"></div>
+    <div class="write-pad">
+      <div class="guide hz" id="guide" aria-hidden="true"></div>
+      <canvas id="pad" aria-label="Ô viết chữ Hán"></canvas>
+    </div>
+    <div class="write-actions">
+      <button class="btn" data-act="undo" id="undo">Xóa nét</button>
+      <button class="btn" data-act="clear" id="clear">Viết lại</button>
+      <button class="btn" data-act="hint" id="hint">Gợi ý</button>
+      <button class="btn primary" data-act="check" id="check">Kiểm tra</button>
+    </div>
+    <div class="heard" id="fb" aria-live="polite"></div>
+    <p class="keys">Viết bằng Apple Pencil, bút cảm ứng, ngón tay hoặc chuột · Enter: kiểm tra / chữ tiếp · Ctrl+Z: xóa nét · Esc: thoát</p>`;
+  const head = $("#head", root), guide = $("#guide", root), fb = $("#fb", root), check = $("#check", root);
+  const pad = InkPad($("#pad", root), () => { if (!checked) buttons(); });
+
+  function buttons() {
+    const empty = !pad.strokes.length;
+    $("#undo", root).disabled = empty || checked;
+    $("#clear", root).disabled = empty && !checked;
+    $("#hint", root).disabled = checked || st.trace;
+    check.disabled = empty && !checked;
+    check.textContent = checked ? (ci + 1 < chars.length ? "Chữ tiếp →" : "Từ tiếp →") : "Kiểm tra";
+  }
+  function hud() {
+    $("#score", root).textContent = score;
+    $("#qpos", root).textContent = `Từ ${Math.min(idx + 1, deck.length)}/${deck.length}`;
+    const t = $("#trace", root);
+    t.textContent = st.trace ? "Tô theo mẫu: bật" : "Tô theo mẫu: tắt";
+    t.setAttribute("aria-pressed", !!st.trace);
+  }
+  function renderHead() {
+    head.innerHTML = `<div class="write-chars hz">${chars.map((c, i) =>
+      `<span class="${i < ci ? "done" : i === ci ? "now" : ""}">${i < ci ? esc(c) : ""}</span>`).join("")}</div>
+      <div class="py">${pyHtml(q.py)} <button class="btn ghost say" data-act="say" aria-label="Nghe đọc">Nghe</button></div>
+      <div class="vi-small">${esc(q.vi)}</div>`;
+  }
+  function showGuide(mode) {  // "" ẩn · "hint" chữ mờ để tô · "right"/"wrong" hiện đáp án sau khi chấm
+    guide.textContent = mode ? chars[ci] : "";
+    guide.className = `guide hz ${mode}`;
+  }
+  function startChar() {
+    clearTimeout(timer);
+    checked = false; hinted = false;
+    pad.clear();
+    showGuide(st.trace ? "hint" : "");
+    fb.innerHTML = `<span class="muted">Viết chữ thứ ${ci + 1} của từ vào ô</span>`;
+    renderHead(); buttons(); hud();
+  }
+  function next() {
+    idx++;
+    if (idx >= deck.length) return finish();
+    q = deck[idx]; ci = 0; missed = false;
+    chars = [...q.hz].filter(c => hanOnly(c));
+    startChar();
+  }
+  function grade() {
+    if (checked || !pad.strokes.length) return;
+    checked = true;
+    const s = inkScore(glyphGrid(chars[ci]), strokesGrid(pad.strokes)), ok = s >= WRITE_PASS;
+    const pct = Math.round(s * 100);
+    showGuide(ok ? "right" : "wrong");
+    if (ok) {
+      // tô theo mẫu hoặc xem gợi ý thì được nửa điểm
+      const gain = Math.round((50 + pct) * (st.trace || hinted ? .5 : 1));
+      score += gain;
+      const [sx, sy] = center($("#score", root));
+      popup(`+${gain}`, sx, sy + 30, css("--good"));
+      sfx("ok");
+      fb.innerHTML = `<span class="ok">✓ Đẹp lắm!</span> Giống chữ mẫu ${pct}%`;
+      bump($("#score", root));
+      timer = setTimeout(advance, 1100);
+    } else {
+      missed = true;
+      sfx("bad");
+      fb.innerHTML = `<span class="no">✗ Chưa giống</span> — giống chữ mẫu ${pct}%. So với chữ đỏ trong ô rồi
+        <b>Viết lại</b>, hoặc nhấn Enter để sang chữ tiếp`;
+    }
+    hud(); buttons();
+  }
+  function advance() {
+    clearTimeout(timer);
+    if (++ci < chars.length) return startChar();
+    if (missed) wrong.push(q); else correct++;
+    next();
+  }
+  function finish() {
+    if (done) return;
+    done = true;
+    clearTimeout(timer);
+    const best = bestScore("write", scope), record = submitScore("write", scope, score);
+    sfx("end");
+    show(r => Results(r, {
+      heading: "Hoàn thành! · Luyện viết", score, best, record, wrong,
+      stats: [["từ viết đúng", `${correct}/${deck.length}`],
+              ["độ chính xác", `${Math.round(100 * correct / Math.max(1, deck.length))}%`]],
+      replay: () => show(r2 => Write(r2, title, words, scope, back)),
+      review: ws => show(r2 => Flashcard(r2, "Ôn các từ sai", ws, back)),
+      back,
+    }));
+  }
+
+  root.onclick = e => {
+    const b = e.target.closest("button");
+    if (!b || b.disabled) return;
+    const act = b.dataset.act;
+    if (act === "back") back();
+    else if (act === "undo") pad.undo();
+    else if (act === "clear") { if (checked) startChar(); else pad.clear(); }
+    else if (act === "hint") { hinted = true; showGuide("hint"); buttons(); }
+    else if (act === "check") checked ? advance() : grade();
+    else if (act === "say") say(q.hz);
+    else if (act === "trace") {
+      st.trace = !st.trace; save();
+      if (!checked) showGuide(st.trace || hinted ? "hint" : "");
+      hud(); buttons();
+    }
+  };
+  keyHandler = e => {
+    if (e.key === "Escape") return back();
+    if (e.key === "Enter") { e.preventDefault(); checked ? advance() : grade(); }
+    else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !checked) { e.preventDefault(); pad.undo(); }
+  };
+  next();
+  return () => { done = true; clearTimeout(timer); pad.stop(); };
 }
 
 // ================= tra từ =================
