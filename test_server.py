@@ -59,12 +59,9 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(call(self.base, "GET", "/api/progress", token="token-bia")[0], 401)
         self.assertEqual(call(self.base, "PUT", "/api/progress", {"data": {}, "updatedAt": 1})[0], 401)
 
-    def test_ai_proxy_reports_ollama_down(self):
-        server.OLLAMA_URL = "http://127.0.0.1:9"  # cổng không có gì chạy
-        st, body = call(self.base, "POST", "/api/ai", {"model": "qwen2.5:7b", "messages": []})
-        self.assertEqual(st, 502)
-        self.assertIn("Ollama", json.loads(body)["error"])
-        self.assertEqual(call(self.base, "GET", "/api/ai/models")[0], 502)
+    def test_no_ai_proxy(self):
+        # thầy giáo chạy hoàn toàn trong app, máy chủ không chuyển tiếp tới AI nào
+        self.assertEqual(call(self.base, "POST", "/api/ai", {"messages": []})[0], 404)
 
     def test_data_not_served_statically(self):
         call(self.base, "POST", "/api/register", {"user": "lan", "password": "matkhau1"})
