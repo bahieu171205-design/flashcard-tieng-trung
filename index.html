@@ -485,6 +485,15 @@
   .guide.right { opacity: .35; color: var(--good); }
   .guide.wrong { opacity: .45; color: var(--bad); }
   .write-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 14px; }
+  .teacher-tabs { margin: 0 0 14px; }
+  .chat { display: flex; flex-direction: column; gap: 10px; max-height: calc(100vh - 260px); min-height: 200px; overflow-y: auto; padding: 2px; }
+  .bubble { max-width: 85%; padding: 10px 14px; border-radius: 16px; line-height: 1.55; font-size: 16px; overflow-wrap: anywhere; }
+  .bubble.me { align-self: flex-end; background: var(--accent); color: var(--bg); border-bottom-right-radius: 4px; }
+  .bubble.ai { align-self: flex-start; background: var(--surface); border: 1px solid var(--line); border-bottom-left-radius: 4px; }
+  .typing { color: var(--muted); animation: blink 1s steps(2) infinite; }
+  @keyframes blink { 50% { opacity: .2; } }
+  .chat-row { display: flex; gap: 10px; margin-top: 12px; align-items: flex-end; }
+  .chat-row textarea { resize: none; font-size: 17px; min-height: 52px; }
   .type-row { max-width: 820px; margin: 18px auto 0; display: flex; gap: 10px; }
   td.src { color: var(--muted); font-size: 13px; white-space: nowrap; }
 
@@ -720,7 +729,7 @@ const pyHtml = py => toneRuns(py).map(([s, t]) => t === null ? esc(s) : `<span c
 const center = el => { const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
 
 // ================= điều hướng màn hình =================
-const APP_VERSION = 24;  // tăng mỗi lần sửa app (cùng với CACHE trong sw.js)
+const APP_VERSION = 29;  // tăng mỗi lần sửa app (cùng với CACHE trong sw.js)
 const app = $("#app");
 let cleanup = null, keyHandler = null, onHome = false, updateReady = false;
 function show(render) {
@@ -1526,7 +1535,7 @@ function Speak(root, title, words, scope, back) {
     </div>
     <div class="qcard speak-card" id="qcard"></div>
     <div class="speak-ctrl">
-      <button class="btn" data-act="listen" ${"speechSynthesis" in window ? "" : "hidden"}>🔊 Nghe mẫu</button>
+      <button class="btn" data-act="listen">🔊 Nghe mẫu</button>
       <button class="mic" data-act="mic" id="mic">🎤</button>
       <button class="btn ghost" data-act="skip" id="skip">Bỏ qua</button>
     </div>
@@ -1577,17 +1586,11 @@ function Speak(root, title, words, scope, back) {
   }
 
   function speakModel() {
-    if (!("speechSynthesis" in window) || !q) return;
-    speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(hanOnly(q.hz));
-    u.lang = "zh-CN"; u.rate = .8;
-    const v = speechSynthesis.getVoices().find(v => /^zh[-_]CN/i.test(v.lang)) || speechSynthesis.getVoices().find(v => /^zh/i.test(v.lang));
-    if (v) u.voice = v;
+    if (!q) return;
     // loa phát giọng mẫu sẽ lọt vào mic: bỏ qua mọi thứ mic nghe được cho tới khi đọc xong
     ttsUntil = Infinity;
-    u.onend = u.onerror = () => { ttsUntil = performance.now() + 500; };
     setTimeout(() => { if (ttsUntil === Infinity) ttsUntil = 0; }, 5000);
-    speechSynthesis.speak(u);
+    say(hanOnly(q.hz), .8, () => { ttsUntil = performance.now() + 500; });
   }
   function stopRec() {
     if (rec) { rec.onresult = rec.onerror = rec.onend = rec.onaudiostart = null; try { rec.abort(); } catch (e) {} }
@@ -1796,8 +1799,7 @@ function Speak(root, title, words, scope, back) {
   if ("speechSynthesis" in window) speechSynthesis.getVoices();
   next();
   return () => {
-    done = true; clearTimeout(timer); stopRec(); stopMeter();
-    if ("speechSynthesis" in window) speechSynthesis.cancel();
+    done = true; clearTimeout(timer); stopRec(); stopMeter(); stopSay();
   };
 }
 
@@ -2323,15 +2325,30 @@ function Lookup(root) {
 
 // ================= học phiên âm =================
 // Đọc thử bằng giọng tiếng Trung của máy (Chrome/Edge/Safari)
-function say(text) {
-  if (!("speechSynthesis" in window)) return toast("Trình duyệt không có giọng đọc tiếng Trung");
-  speechSynthesis.cancel();
-  const u = new SpeechSynthesisUtterance(text);
-  u.lang = "zh-CN"; u.rate = .75;
-  const vs = speechSynthesis.getVoices();
-  const v = vs.find(v => /^zh[-_]CN/i.test(v.lang)) || vs.find(v => /^zh/i.test(v.lang));
-  if (v) u.voice = v;
-  speechSynthesis.speak(u);
+// Máy không cài giọng tiếng Trung (hay gặp trên Windows) thì lấy giọng đọc qua máy chủ (/api/tts)
+const zhVoice = () => {
+  if (!("speechSynthesis" in window)) return null;
+  // chỉ giọng phổ thông đúng zh-CN: giọng Đài Loan (zh-TW) hay phương ngữ (zh-CN-liaoning…) đọc zh/ch/sh thành z/c/s
+  return speechSynthesis.getVoices().find(v => /^zh[-_]CN$/i.test(v.lang));
+};
+let sayUtt, sayAudio;
+function stopSay() {
+  if ("speechSynthesis" in window) speechSynthesis.cancel();
+  if (sayAudio) sayAudio.pause();
+}
+function say(text, rate = .75, onEnd = () => {}) {
+  stopSay();
+  const v = zhVoice();
+  if (v) {
+    sayUtt = new SpeechSynthesisUtterance(text); // giữ tham chiếu: Chrome bỏ dở câu nếu biến bị dọn
+    sayUtt.lang = v.lang; sayUtt.voice = v; sayUtt.rate = rate;
+    sayUtt.onend = sayUtt.onerror = onEnd;
+    return speechSynthesis.speak(sayUtt);
+  }
+  sayAudio = new Audio("/api/tts?q=" + encodeURIComponent(text));
+  sayAudio.playbackRate = rate + .1;
+  sayAudio.onended = onEnd;
+  sayAudio.play().catch(() => { onEnd(); toast("Không phát được giọng đọc. Hãy kiểm tra mạng hoặc cài giọng tiếng Trung cho máy."); });
 }
 // mỗi mục: [phiên âm, chữ ví dụ, pinyin ví dụ, cách đọc so với tiếng Việt]
 const PINYIN_LESSONS = [
@@ -2412,16 +2429,49 @@ const PINYIN_RULES = [
   ["Đặt dấu thanh", "Dấu đặt trên a hoặc e nếu có; vần ou đặt trên o; còn lại đặt trên nguyên âm cuối (liù, duì).", [["好", "hǎo"], ["六", "liù"], ["对", "duì"]]],
 ];
 
+// luyện đọc: lọc từ theo âm khó, xét từng âm tiết ({b: không dấu, t: thanh})
+const READ_FOCUS = [
+  ["all", "Tất cả", () => true],
+  ["zh", "zh ch sh r", ss => ss.some(({ b }) => /^(zh|ch|sh|r)/.test(b))],
+  ["z", "z c s", ss => ss.some(({ b }) => /^[zcs](?!h)/.test(b))],
+  ["j", "j q x", ss => ss.some(({ b }) => /^[jqx]/.test(b))],
+  ["v", "ü", ss => ss.some(({ b }) => /ü|^[jqxy]u/.test(b))],
+  ["t3", "Hai thanh 3", ss => ss.some(({ t }, i) => t === 3 && ss[i + 1] && ss[i + 1].t === 3)],
+];
+const READ_N = 8;
+
 function LearnPinyin(root) {
-  let tab = "initials";
+  let tab = "initials", focus = "all", picks = [], shown = new Set(), fromBook = false;
+  function pick() {
+    const ok = READ_FOCUS.find(f => f[0] === focus)[2];
+    const fit = ws => [...new Map(ws.filter(w => ok(sylls(w.py))).map(w => [w.hz, w])).values()];
+    let pool = fit(rangeWords());
+    fromBook = pool.length < READ_N; // bài đang chọn ít từ hợp bộ lọc: lấy thêm từ cả sách
+    if (fromBook) pool = fit(ALL);
+    picks = sample(pool).slice(0, READ_N); shown = new Set();
+  }
+  const readHtml = () => `
+    <p class="muted" style="margin:0 0 12px">Tự đọc to pinyin trước, rồi bấm vào thẻ để nghe và xem chữ.
+      Từ lấy ngẫu nhiên ${fromBook ? "trong cả sách" : `từ bài ${store.settings.from}–${store.settings.to}`}.</p>
+    <div class="toggles">${READ_FOCUS.map(([id, name]) =>
+      `<button class="chip" data-focus="${id}" aria-pressed="${id === focus}">${esc(name)}</button>`).join("")}</div>
+    ${picks.length ? `<div class="modes">${picks.map((w, i) => `
+      <button class="mode" data-read="${i}" style="min-height:0">
+        <h3 class="py" style="font-size:28px">${pyHtml(w.py)}</h3>
+        <span class="foot" style="${shown.has(i) ? "" : "visibility:hidden"}"><span class="hz" style="font-size:24px">${esc(w.hz)}</span> ${esc(w.vi)}</span>
+      </button>`).join("")}</div>` : `<p class="muted">Không có từ nào hợp bộ lọc này.</p>`}
+    <div class="toggles" style="margin-top:16px">
+      <button class="btn" data-act="more">🔀 Tạo từ khác</button>
+      <button class="btn ghost" data-act="all">Hiện hết chữ</button>
+    </div>`;
   function render() {
     const lesson = PINYIN_LESSONS.find(l => l[0] === tab);
-    const tabs = [...PINYIN_LESSONS.map(l => [l[0], l[1]]), ["rules", "Quy tắc đọc"]];
+    const tabs = [...PINYIN_LESSONS.map(l => [l[0], l[1]]), ["rules", "Quy tắc đọc"], ["read", "Luyện đọc"]];
     root.innerHTML = `
       <div class="topbar"><button class="btn ghost" data-act="back">← Trở về</button><div class="t">Học phiên âm</div></div>
       <div class="toggles">${tabs.map(([id, name]) =>
         `<button class="chip" data-tab="${id}" aria-pressed="${id === tab}">${name}</button>`).join("")}</div>
-      ${lesson ? `<p class="muted" style="margin:0 0 16px">${esc(lesson[2])} Bấm vào thẻ để nghe.</p>
+      ${tab === "read" ? readHtml() : lesson ? `<p class="muted" style="margin:0 0 16px">${esc(lesson[2])} Bấm vào thẻ để nghe.</p>
         <div class="modes">${lesson[3].map(([label, hz, py, tip]) => `
           <button class="mode" data-say="${esc(hz)}">
             <h3 class="py" style="font-size:32px">${tab === "tones" ? pyHtml(label) : esc(label)}</h3>
@@ -2439,14 +2489,18 @@ function LearnPinyin(root) {
     const b = e.target.closest("button");
     if (!b) return;
     if (b.dataset.act === "back") return show(Home);
-    if (b.dataset.tab) { tab = b.dataset.tab; render(); }
+    if (b.dataset.tab) { tab = b.dataset.tab; if (tab === "read" && !picks.length) pick(); render(); }
+    else if (b.dataset.focus) { focus = b.dataset.focus; pick(); render(); }
+    else if (b.dataset.act === "more") { pick(); render(); }
+    else if (b.dataset.act === "all") { picks.forEach((_, i) => shown.add(i)); render(); }
+    else if (b.dataset.read) { const i = +b.dataset.read; say(picks[i].hz); shown.add(i); render(); }
     else if (b.dataset.say) say(b.dataset.say);
   };
   keyHandler = e => { if (e.key === "Escape") show(Home); };
   // Chrome tải danh sách giọng đọc sau khi trang mở
   if ("speechSynthesis" in window) speechSynthesis.getVoices();
   render();
-  return () => { if ("speechSynthesis" in window) speechSynthesis.cancel(); };
+  return stopSay;
 }
 
 // ================= tài khoản & đồng bộ tiến độ =================
@@ -2617,51 +2671,91 @@ const GRADE_SCHEMA = {
   },
 };
 
-// Thầy giáo chạy bằng Qwen trên máy (Ollama, miễn phí) hoặc Claude (khóa API, trả phí)
+// Thầy giáo chạy bằng Qwen trên máy (Ollama, miễn phí) hoặc Claude (khóa API, trả phí).
+// Mọi câu trả lời đều stream: onText(chữ đã nhận) được gọi liên tục để app hiện tiến độ / chữ dần.
 const PROVIDER_KEY = "flashcard-zh-ai";
-const OLLAMA_MODEL = "qwen2.5:7b";
+// 3B nằm gọn trong card 4–6 GB nên nhanh hơn nhiều; 7B chấm kỹ hơn nhưng cần card ≥ 8 GB mới mượt.
+// Lưu riêng trên từng máy (không đồng bộ) vì tùy cấu hình máy.
+const OLLAMA_MODELS = { "qwen2.5:3b": ["Nhanh · Qwen 3B", "1,9 GB"], "qwen2.5:7b": ["Chuẩn hơn · Qwen 7B", "4,7 GB"] };
+const MODEL_KEY = "flashcard-zh-ai-model";
+const ollamaModel = () => OLLAMA_MODELS[lsGet(MODEL_KEY)] ? lsGet(MODEL_KEY) : "qwen2.5:3b";
 const provider = () => lsGet(PROVIDER_KEY) || "ollama";
-const askTeacher = (prompt, schema) => provider() === "claude" ? askClaude(prompt, schema) : askOllama(prompt, schema);
+const askTeacher = (prompt, schema, onText) => provider() === "claude"
+  ? askClaude([{ role: "user", content: prompt }], TEACHER_SYSTEM, schema, onText)
+  : askOllama([{ role: "user", content: `${prompt}\n\nChỉ trả lời bằng JSON đúng cấu trúc đã cho.` }], TEACHER_SYSTEM, schema, onText);
+const chatTeacher = (messages, system, onText) => provider() === "claude"
+  ? askClaude(messages, system, null, onText) : askOllama(messages, system, null, onText);
 
-async function askOllama(prompt, schema) {
+// giữ mô hình trong bộ nhớ 30 phút: lần nạp đầu mới chậm, các lần sau trả lời ngay
+const OLLAMA_KEEP = "30m";
+const warmOllama = () => provider() === "ollama" && lsGet(PROVIDER_KEY) &&
+  fetch("/api/ai", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ model: ollamaModel(), messages: [], keep_alive: OLLAMA_KEEP }) }).catch(() => {});
+
+async function askOllama(messages, system, schema, onText) {
   let r;
   try {
     r = await fetch("/api/ai", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        model: OLLAMA_MODEL, stream: false, format: schema, options: { temperature: 0.4 },
-        messages: [{ role: "system", content: TEACHER_SYSTEM },
-                   { role: "user", content: `${prompt}\n\nChỉ trả lời bằng JSON đúng cấu trúc đã cho.` }],
+        model: ollamaModel(), stream: true, keep_alive: OLLAMA_KEEP, ...(schema ? { format: schema } : {}),
+        options: { temperature: schema ? 0.4 : 0.7, num_ctx: 4096 },
+        messages: [{ role: "system", content: system }, ...messages],
       }),
     });
   } catch (e) { throw new Error("Không kết nối được máy chủ. Hãy mở app bằng lệnh: python server.py"); }
-  const j = await r.json().catch(() => null);
-  if (!j) throw new Error(r.status === 404 || r.status === 501 ? "Máy chủ chưa chạy. Hãy mở app bằng lệnh: python server.py" : `Lỗi máy chủ (${r.status})`);
   if (!r.ok) {
-    if (/not found/i.test(j.error || "")) throw new Error(`Chưa tải mô hình. Mở cửa sổ lệnh và chạy: ollama pull ${OLLAMA_MODEL}`);
+    const j = await r.json().catch(() => null);
+    if (!j) throw new Error(r.status === 404 || r.status === 501 ? "Máy chủ chưa chạy. Hãy mở app bằng lệnh: python server.py" : `Lỗi máy chủ (${r.status})`);
+    if (/not found/i.test(j.error || "")) throw new Error(`Chưa tải mô hình. Mở cửa sổ lệnh và chạy: ollama pull ${ollamaModel()}`);
     throw new Error(j.error || `Ollama báo lỗi (${r.status})`);
   }
-  try { return JSON.parse(j.message?.content || ""); } catch (e) { throw new Error("Thầy AI trả lời sai định dạng. Thử lại nhé."); }
+  // mỗi dòng là một JSON: {"message":{"content":"..."},"done":false}
+  const reader = r.body.getReader(), dec = new TextDecoder();
+  let buf = "", text = "", finished = false;
+  const line = l => {
+    if (!l.trim()) return;
+    const j = JSON.parse(l);
+    if (j.error) throw new Error(j.error);
+    text += j.message?.content || "";
+    if (j.done) finished = true;
+  };
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    const lines = buf.split("\n");
+    buf = lines.pop();
+    lines.forEach(line);
+    onText?.(text);
+  }
+  line(buf);
+  if (!finished) throw new Error("Thầy AI bị ngắt giữa chừng. Thử lại nhé.");
+  if (!schema) return text;
+  try { return JSON.parse(text); } catch (e) { throw new Error("Thầy AI trả lời sai định dạng. Thử lại nhé."); }
 }
 
-async function askClaude(prompt, schema) {
+async function askClaude(messages, system, schema, onText) {
   const apiKey = lsGet(APIKEY_KEY);
   if (!apiKey) throw new Error("Chưa nhập khóa API.");
   let sdk;
   try { sdk = await import(CLAUDE_SDK); } catch (e) { throw new Error("Không tải được thư viện Claude (cần có mạng)."); }
   const client = new sdk.default({ apiKey, dangerouslyAllowBrowser: true });
-  let res;
+  let res, text = "";
   try {
-    res = await client.beta.messages.create({
+    const stream = client.beta.messages.stream({
       model: TEACHER_MODEL,
-      max_tokens: 16000,
+      max_tokens: 8000,
       // Claude từ chối vì lý do an toàn thì máy chủ tự chạy lại bằng mô hình dự phòng
       betas: ["server-side-fallback-2026-07-01"],
       fallbacks: "default",
-      output_config: { effort: "medium", format: { type: "json_schema", schema } },
-      system: TEACHER_SYSTEM,
-      messages: [{ role: "user", content: prompt }],
+      // "low": nghĩ ít, trả lời nhanh — đủ cho bài sơ cấp
+      output_config: { effort: "low", ...(schema ? { format: { type: "json_schema", schema } } : {}) },
+      system,
+      messages,
     });
+    stream.on("text", d => { text += d; onText?.(text); });
+    res = await stream.finalMessage();
   } catch (e) {
     if (e instanceof sdk.AuthenticationError) throw new Error("Khóa API không đúng hoặc đã bị thu hồi.");
     if (e instanceof sdk.PermissionDeniedError) throw new Error("Khóa API không có quyền dùng mô hình này.");
@@ -2670,15 +2764,17 @@ async function askClaude(prompt, schema) {
     if (e instanceof sdk.APIError) throw new Error(`Claude báo lỗi (${e.status ?? "?"}): ${e.message}`);
     throw e;
   }
-  if (res.stop_reason === "refusal") throw new Error("Thầy AI không thực hiện được yêu cầu này. Thử giao bài khác nhé.");
+  if (res.stop_reason === "refusal") throw new Error("Thầy AI không thực hiện được yêu cầu này. Thử hỏi cách khác nhé.");
   if (res.stop_reason === "max_tokens") throw new Error("Câu trả lời của thầy bị cắt giữa chừng. Thử lại nhé.");
-  const text = res.content.filter(b => b.type === "text").map(b => b.text).join("");
+  text = res.content.filter(b => b.type === "text").map(b => b.text).join("");
+  if (!schema) return text;
   try { return JSON.parse(text); } catch (e) { throw new Error("Thầy AI trả lời sai định dạng. Thử lại nhé."); }
 }
 
-const teacherData = () => Object.assign({ history: [], current: null }, lsJson(TEACHER_KEY) || {});
+const teacherData = () => Object.assign({ history: [], current: null, chat: [] }, lsJson(TEACHER_KEY) || {});
 function saveTeacher(d) {
   d.history = d.history.slice(-30);  // giữ 30 bài gần nhất
+  d.chat = d.chat.slice(-40);  // và 40 tin nhắn gần nhất
   lsSet(TEACHER_KEY, JSON.stringify(d));
   markChanged();
 }
@@ -2686,35 +2782,90 @@ function saveTeacher(d) {
 const teacherScore = g => Math.round(g.results.reduce((s, r) => s + r.score, 0) / Math.max(1, g.results.length) * 10);
 // Thầy tự soạn bài kế tiếp (khi mở màn Thầy giáo và ngay sau khi chấm xong). Chỉ chạy một lần một lúc,
 // kể cả khi rời màn hình rồi quay lại; bài soạn xong được lưu thành bài đang làm.
-let teacherJob = null;
-const prepareAssignment = () => teacherJob = teacherJob || buildAssignment().finally(() => { teacherJob = null; });
+// Kiểm tra từng câu thầy ra (mô hình nhỏ hay ra câu hỏng): đáp án dạng pinyin lấy từ từ điển của app cho chắc đúng.
+const hasHan = t => /\p{Script=Han}/u.test(t);
+const EXAMPLE_ASSIGNMENT = { title: "Ôn từ về gia đình", exercises: [
+  { type: "vi_zh", prompt: "Dịch sang tiếng Trung: Mẹ tôi là giáo viên.", hint: "giáo viên = 老师", answer_key: "我妈妈是老师。" },
+  { type: "zh_vi", prompt: "Dịch sang tiếng Việt: 他有一个哥哥。", hint: "", answer_key: "Anh ấy có một người anh trai." },
+  { type: "fill", prompt: "Điền từ vào chỗ trống: 我___学生。(Tôi là học sinh.)", hint: "động từ 'là'", answer_key: "是" },
+  { type: "pinyin", prompt: "Viết pinyin có dấu thanh: 爸爸", hint: "", answer_key: "bàba" },
+  { type: "sentence", prompt: "Đặt một câu ngắn với từ: 喜欢", hint: "thích", answer_key: "我喜欢喝茶。" }] };
+// mô hình nhỏ đôi khi chép lại câu của bài mẫu: so phần chữ Hán của đề và đáp án để loại
+const exSig = (p, k) => hanOnly(p) + "|" + hanOnly(k);
+const EXAMPLE_SIGS = EXAMPLE_ASSIGNMENT.exercises.map(x => exSig(x.prompt, x.answer_key));
+function cleanExercises(list) {
+  const seen = new Set(EXAMPLE_SIGS);
+  return list.filter(x => {
+    const p = String(x.prompt || "").trim(), k = String(x.answer_key || "").trim();
+    if (!EXERCISE_TYPES[x.type] || !p || !k || k.length > 80 || p.length > 200 || /[|\n]/.test(k) || seen.has(exSig(p, k))) return false;
+    seen.add(exSig(p, k));
+    if (x.type === "zh_vi") return hasHan(p) && !hasHan(k);
+    if (x.type === "pinyin") {
+      const w = ALL.find(w => w.hz === hanOnly(p));
+      if (w) x.answer_key = w.py;
+      return hasHan(p) && !hasHan(x.answer_key);
+    }
+    return hasHan(k);  // vi_zh, fill, sentence: đáp án phải là tiếng Trung
+  }).map(x => ({ ...x, prompt: String(x.prompt).trim(), hint: String(x.hint || "").trim(), answer_key: String(x.answer_key).trim() }));
+}
+let teacherJob = null, teacherDone = 0, onTeacherProgress = null;
+const N_EXERCISES = 5;
+const prepareAssignment = () => teacherJob = teacherJob || (teacherDone = 0, buildAssignment().finally(() => { teacherJob = null; }));
 async function buildAssignment() {
   const data = teacherData(), ws = rangeWords();
   if (data.current) return;
   const weak = new Set(data.history.slice(-3).flatMap(h => h.grade.weak_words));
-  // ưu tiên từ bài trước làm sai, rồi từ chưa thuộc, rồi các từ khác; tối đa 20 từ
+  // ưu tiên từ bài trước làm sai, rồi từ chưa thuộc, rồi các từ khác; 8 từ (đề ngắn → soạn nhanh)
   const pick = [...sample(ws.filter(w => weak.has(w.hz))), ...sample(ws.filter(w => !weak.has(w.hz) && !isKnown(w))),
-                ...sample(ws.filter(w => !weak.has(w.hz) && isKnown(w)))].slice(0, 20);
+                ...sample(ws.filter(w => !weak.has(w.hz) && isKnown(w)))].slice(0, 8);
   const last = data.history[data.history.length - 1];
-  const a = await askTeacher(`Hãy ra một bài tập về nhà gồm đúng 6 câu cho học sinh, dùng chủ yếu các từ sau (chữ Hán | pinyin | nghĩa):
-${pick.map(w => `${w.hz} | ${w.py} | ${w.vi}`).join("\n")}
-${last ? `\nLần trước học sinh được ${teacherScore(last.grade)}/100. Nhận xét lần trước: ${last.grade.advice}` : ""}
+  // mô hình nhỏ (Qwen 3B) cần một bài mẫu cụ thể, không thì hay chép nguyên danh sách từ vào đề
+  const prompt = `Ra bài tập về nhà tiếng Trung gồm đúng ${N_EXERCISES} câu cho học sinh người Việt mới học.
+Mỗi câu là MỘT câu hỏi riêng, chỉ dùng 1–2 từ trong danh sách. Không chép danh sách từ vào bài.
+Các dạng (mỗi dạng một câu): vi_zh (dịch Việt → Trung), zh_vi (dịch Trung → Việt, answer_key là câu tiếng Việt),
+fill (điền từ vào ___, kèm nghĩa tiếng Việt của câu), pinyin (viết pinyin có dấu thanh, lấy đúng pinyin trong danh sách),
+sentence (đặt câu ngắn với từ cho sẵn). Câu ngắn 3–10 chữ Hán, chữ giản thể, ngữ pháp sơ cấp.
+"hint" là gợi ý rất ngắn hoặc để trống. "title" là tên bài ngắn bằng tiếng Việt.
 
-Yêu cầu:
-- Trộn các dạng: vi_zh (dịch câu tiếng Việt sang tiếng Trung), zh_vi (dịch câu tiếng Trung sang tiếng Việt), fill (điền một từ vào chỗ trống ___ trong câu tiếng Trung, ghi nghĩa tiếng Việt của câu), pinyin (viết pinyin có dấu thanh cho từ/câu chữ Hán), sentence (đặt một câu ngắn với từ cho sẵn).
-- Câu ngắn (3–10 chữ Hán), ngữ pháp sơ cấp. "prompt" ghi rõ yêu cầu bằng tiếng Việt kèm phần tiếng Trung cần làm.
-- "hint" là gợi ý rất ngắn (để trống nếu không cần). "answer_key" là đáp án mẫu (dạng sentence thì cho một câu mẫu).
-- "title" là tên bài ngắn gọn bằng tiếng Việt.`, ASSIGNMENT_SCHEMA);
-  if (!a.exercises?.length) throw new Error("Thầy chưa ra được câu nào. Thử lại nhé.");
+Ví dụ đúng (dùng từ khác, KHÔNG lấy lại):
+${JSON.stringify(EXAMPLE_ASSIGNMENT)}
+
+Từ cần dùng — chữ Hán (pinyin) = nghĩa:
+${pick.map(w => `${w.hz} (${w.py}) = ${w.vi}`).join("\n")}
+${last ? `\nLần trước học sinh được ${teacherScore(last.grade)}/100. Lời khuyên lần trước: ${last.grade.advice}` : ""}`;
+  // bỏ các câu hỏng; ít hơn 3 câu dùng được thì nhờ thầy soạn lại một lần
+  let a, best = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    teacherDone = 0; onTeacherProgress?.();
+    a = await askTeacher(prompt, ASSIGNMENT_SCHEMA, text => {
+      // đếm số câu đã viết xong để hiện "đã soạn 3/5 câu"
+      const n = (text.match(/"answer_key"/g) || []).length;
+      if (n !== teacherDone) { teacherDone = n; onTeacherProgress?.(); }
+    });
+    a.exercises = cleanExercises(a.exercises || []);
+    if (!best || a.exercises.length > best.exercises.length) best = a;
+    if (best.exercises.length >= 3) break;
+  }
+  a = best;
+  if (!a.exercises.length) throw new Error("Thầy chưa ra được câu nào. Thử lại nhé.");
   const fresh = teacherData();  // đọc lại: trong lúc chờ có thể đã lưu thêm bài đã chấm
   fresh.current = { assignment: a, answers: [], words: pick.map(w => w.hz) };
   saveTeacher(fresh);
 }
 
+const TEACHER_TAB = "flashcard-zh-teacher-tab";
+const CHAT_IDEAS = ["Ra cho tôi 5 câu dịch về gia đình", "Giải thích cách dùng 了", "Chữa giúp câu: 我是很高兴",
+                    "Phân biệt 二 và 两", "Kể một đoạn hội thoại ngắn ở nhà hàng"];
+// hiện lời thầy: chữ thường, **đậm** và xuống dòng
+const chatHtml = t => esc(t).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/\n/g, "<br>");
+
 function Teacher(root) {
-  // lần đầu mở: cho chọn cách chạy thầy giáo trước; sau đó vào là có bài làm ngay
-  let data = teacherData(), view = !lsGet(PROVIDER_KEY) ? "key" : data.current ? "work" : "auto";
-  let shown = null, busy = false, prepErr = "", alive = true;
+  // lần đầu mở: cho chọn cách chạy thầy giáo trước; sau đó vào tab dùng lần trước (mặc định: trò chuyện)
+  let data = teacherData();
+  const workView = () => data.current ? "work" : "auto";
+  let view = !lsGet(PROVIDER_KEY) ? "key" : lsGet(TEACHER_TAB) === "work" ? workView() : "chat";
+  let shown = null, busy = false, prepErr = "", alive = true, replying = "", chatErr = "";
+  warmOllama();
   const st = store.settings;
   const scoreOf = teacherScore;
   const canTeach = () => rangeWords().length && (provider() !== "claude" || lsGet(APIKEY_KEY));
@@ -2723,10 +2874,14 @@ function Teacher(root) {
     prepErr = "";
     prepareAssignment().then(() => { data = teacherData(); if (view === "auto" && data.current) view = "work"; },
                              e => { prepErr = e.message; })
-      .then(() => { if (alive) render(); });
+      // đang trò chuyện thì không vẽ lại cả màn (mất chữ đang gõ), chỉ báo trên tab
+      .then(() => { if (!alive) return; if (view !== "chat") return render();
+        const t = root.querySelector("[data-act=tabwork]"); if (t && data.current) t.textContent = "Bài tập · có bài mới"; });
   }
   // nút / trạng thái của bài kế tiếp
-  const nextBlock = () => teacherJob ? `<span class="muted">Thầy đang soạn bài tiếp theo… (khoảng 10–40 giây)</span>`
+  const progress = () => `Thầy đang soạn bài… <b id="prog">${teacherDone}/${N_EXERCISES}</b> câu`;
+  onTeacherProgress = () => { const el = $("#prog", root); if (el) el.textContent = `${teacherDone}/${N_EXERCISES}`; };
+  const nextBlock = () => teacherJob ? `<span class="muted">${progress()}</span>`
     : data.current ? `<button class="btn primary" data-act="work">Làm bài tiếp →</button>`
     : prepErr ? `<span class="no">${esc(prepErr)}</span> <button class="btn" data-act="new">Thử lại</button>`
     : !rangeWords().length ? `<span class="muted">Phạm vi bài đang chọn không có từ nào. Đổi phạm vi ở màn chính.</span>`
@@ -2745,9 +2900,11 @@ function Teacher(root) {
         ${prov === "ollama" ? `
           <p class="msg" style="text-align:left">Thầy chạy bằng mô hình Qwen ngay trên máy tính của bạn qua Ollama: miễn phí,
             không cần mạng, bài làm không gửi đi đâu. Cài một lần:</p>
+          <div class="toggles" style="margin:0 0 12px">${Object.entries(OLLAMA_MODELS).map(([id, [name, size]]) =>
+            `<button class="chip" data-model="${id}" aria-pressed="${ollamaModel() === id}">${name} (${size})</button>`).join("")}</div>
           <ol style="margin:0 0 12px;padding-left:22px;line-height:1.7">
             <li>Tải và cài Ollama tại <a href="https://ollama.com/download" target="_blank" rel="noopener">ollama.com/download</a>.</li>
-            <li>Mở cửa sổ lệnh (PowerShell) và chạy: <code>ollama pull ${OLLAMA_MODEL}</code> (tải khoảng 4,7 GB).</li>
+            <li>Mở cửa sổ lệnh (PowerShell) và chạy: <code>ollama pull ${ollamaModel()}</code> (tải khoảng ${OLLAMA_MODELS[ollamaModel()][1]}).</li>
             <li>Mở app bằng <code>python server.py</code> như thường lệ, rồi bấm "Kiểm tra kết nối".</li>
           </ol>
           <div class="row" style="justify-content:flex-start">
@@ -2764,15 +2921,29 @@ function Teacher(root) {
             ${hasKey ? `<button class="btn ghost" data-act="delkey">Xóa khóa đã lưu</button><button class="btn ghost" data-act="done">Xong</button>` : ""}
           </div>`}
         </div>`;
+    } else if (view === "chat") {
+      body = `<div class="chat" id="chat">${data.chat.length || replying ? data.chat.map(m =>
+          `<div class="bubble ${m.role === "user" ? "me" : "ai"}">${chatHtml(m.content)}</div>`).join("")
+          + (replying ? `<div class="bubble ai" id="live">${chatHtml(replying === "…" ? "" : replying)}<span class="typing">…</span></div>` : "")
+        : `<div class="panel" style="text-align:left"><h2>Hỏi thầy bất cứ điều gì</h2>
+            <p class="msg">Hỏi ngữ pháp, nhờ chữa câu, xin bài tập rồi trả lời ngay trong đây để thầy chấm.</p>
+            <div class="toggles">${CHAT_IDEAS.map(t => `<button class="chip" data-idea="${esc(t)}">${esc(t)}</button>`).join("")}</div></div>`}
+        ${chatErr ? `<p class="heard"><span class="no">${esc(chatErr)}</span></p>` : ""}</div>
+        <form class="chat-row" id="chatform" autocomplete="off">
+          <textarea class="text-input" id="ask" rows="1" placeholder="Nhắn cho thầy… (Enter để gửi, Shift+Enter xuống dòng)"
+            aria-label="Tin nhắn cho thầy" ${replying ? "disabled" : ""}></textarea>
+          <button class="btn primary" ${replying ? "disabled" : ""}>Gửi</button>
+        </form>
+        ${data.chat.length && !replying ? `<div class="row"><button class="btn ghost" data-act="clearchat">Xóa cuộc trò chuyện</button></div>` : ""}`;
     } else if (view === "auto") {
       body = `<div class="panel">
           <h2>${prepErr ? "Thầy chưa soạn được bài" : "Thầy đang soạn bài cho bạn…"}</h2>
-          <p class="msg">${prepErr ? "" : `Bài gồm 6 câu từ ${st.from === st.to ? `bài ${st.from}` : `bài ${st.from}–${st.to}`},
-            ưu tiên từ bạn chưa thuộc và từ bài trước làm sai. Chờ khoảng 10–40 giây.`}</p>
+          <p class="msg">${prepErr ? "" : `Bài gồm ${N_EXERCISES} câu từ ${st.from === st.to ? `bài ${st.from}` : `bài ${st.from}–${st.to}`},
+            ưu tiên từ bạn chưa thuộc và từ bài trước làm sai. Trong lúc chờ có thể sang tab "Hỏi thầy".`}</p>
           <div class="row">${nextBlock()}</div>
           <div class="row" style="margin-top:12px">
             <button class="btn ghost" data-act="home">Xem các bài đã làm</button>
-            <button class="btn ghost" data-act="key">Cách chạy: ${prov === "claude" ? "Claude" : "Qwen trên máy"} (đổi)</button>
+            <button class="btn ghost" data-act="key">Cách chạy: ${prov === "claude" ? "Claude" : OLLAMA_MODELS[ollamaModel()][0]} (đổi)</button>
           </div></div>`;
     } else if (view === "work") {
       const a = data.current.assignment;
@@ -2785,7 +2956,8 @@ function Teacher(root) {
           <textarea class="text-input" rows="2" data-i="${i}" spellcheck="false">${esc(data.current.answers[i] || "")}</textarea>
         </div>`).join("")}
         <div class="row"><button class="btn primary" data-act="submit">Nộp bài cho thầy chấm</button>
-          <button class="btn ghost" data-act="drop">Bỏ bài này</button></div>`;
+          <button class="btn ghost" data-act="drop">Bỏ bài này</button>
+          <button class="btn ghost" data-act="key">Cách chạy: ${prov === "claude" ? "Claude" : OLLAMA_MODELS[ollamaModel()][0]} (đổi)</button></div>`;
     } else if (view === "result") {
       const h = shown, g = h.grade;
       body = `<div class="panel">
@@ -2814,11 +2986,11 @@ function Teacher(root) {
       const ws = rangeWords();
       body = `<div class="panel" style="text-align:left">
           <h2>Bài tập của thầy</h2>
-          <p class="msg">Thầy tự giao 6 câu (dịch, điền từ, viết pinyin, đặt câu) từ các từ của
+          <p class="msg">Thầy tự giao ${N_EXERCISES} câu (dịch, điền từ, viết pinyin, đặt câu) từ các từ của
             <b>${st.from === st.to ? `bài ${st.from}` : `bài ${st.from}–${st.to}`}</b> (${ws.length} từ), ưu tiên từ bạn chưa thuộc
             và từ bài trước làm sai. Đổi phạm vi bài ở màn chính.</p>
           <div class="row" style="justify-content:flex-start">${nextBlock()}
-            <button class="btn ghost" data-act="key">Cách chạy: ${prov === "claude" ? "Claude" : "Qwen trên máy"} (đổi)</button>
+            <button class="btn ghost" data-act="key">Cách chạy: ${prov === "claude" ? "Claude" : OLLAMA_MODELS[ollamaModel()][0]} (đổi)</button>
           </div></div>
         <h2 class="section">Các bài đã làm</h2>
         ${data.history.length ? `<div class="table-wrap"><table><tbody>${[...data.history].reverse().map(h =>
@@ -2826,9 +2998,54 @@ function Teacher(root) {
             <td class="ok">${scoreOf(h.grade)}/100</td></tr>`).join("")}</tbody></table></div>`
           : `<p class="muted">Chưa có bài nào.</p>`}`;
     }
+    const tabs = view === "key" ? "" : `<div class="toggles teacher-tabs">
+        <button class="chip" data-act="tabchat" aria-pressed="${view === "chat"}">Hỏi thầy</button>
+        <button class="chip" data-act="tabwork" aria-pressed="${view !== "chat"}">Bài tập${data.current && view === "chat" ? " · có bài mới" : ""}</button></div>`;
     root.innerHTML = `
       <div class="topbar"><button class="btn ghost" data-act="back">← Trở về</button><div class="t">Thầy giáo AI</div></div>
-      ${body}<p id="msg" class="heard" style="min-height:0">${msg}</p>`;
+      ${tabs}${body}<p id="msg" class="heard" style="min-height:0">${msg}</p>`;
+    if (view === "chat") {
+      const c = $("#chat", root);
+      c.scrollTop = c.scrollHeight;
+      if (!replying) $("#ask", root)?.focus();
+    }
+  }
+
+  async function sendChat(text) {
+    text = text.trim();
+    if (!text || replying) return;
+    chatErr = "";
+    data.chat.push({ role: "user", content: text });
+    saveTeacher(data);
+    replying = "…"; render();
+    const ws = sample(rangeWords()).slice(0, 15);
+    const system = `${TEACHER_SYSTEM}
+Bạn đang trò chuyện tự nhiên với học sinh như một trợ lý AI: trả lời đúng điều được hỏi, ngắn gọn, có ví dụ chữ Hán kèm pinyin và nghĩa.
+Khi học sinh xin bài tập thì ra bài ngay trong tin nhắn (đánh số từng câu, chưa cho đáp án); khi học sinh gửi bài làm thì chấm từng câu, sửa lỗi và giải thích.
+Có thể dùng **chữ đậm**, không dùng bảng hay tiêu đề markdown.
+Học sinh đang học ${VOL.book} · ${VOL.ten}, bài ${st.from}${st.to !== st.from ? `–${st.to}` : ""}. Một số từ đang học: ${ws.map(w => `${w.hz} (${w.vi})`).join(", ")}.
+QUAN TRỌNG: luôn viết lời giải thích bằng tiếng Việt; chỉ ví dụ mới viết chữ Hán (kèm pinyin và nghĩa tiếng Việt).`;
+    try {
+      const reply = await chatTeacher(data.chat.slice(-20), system, t => {
+        replying = t || "…";
+        const live = alive && view === "chat" && $("#live", root);
+        if (live) {
+          live.innerHTML = `${chatHtml(t)}<span class="typing">…</span>`;
+          const c = $("#chat", root); c.scrollTop = c.scrollHeight;
+        }
+      });
+      data = teacherData();  // đọc lại: trong lúc chờ có thể thầy đã soạn xong bài tập
+      data.chat.push({ role: "assistant", content: reply.trim() || "(thầy không trả lời được, hỏi lại nhé)" });
+      saveTeacher(data);
+    } catch (e) {
+      chatErr = e.message;
+      data = teacherData();
+      if (data.chat.at(-1)?.role === "user") data.chat.pop();  // bỏ câu chưa được trả lời để gửi lại không bị lặp
+      saveTeacher(data);
+      if (alive && view === "chat") requestAnimationFrame(() => { const a = $("#ask", root); if (a) a.value = text; });
+    }
+    replying = "";
+    if (alive && view === "chat") render();
   }
   function wait(text) {
     busy = true;
@@ -2840,7 +3057,7 @@ function Teacher(root) {
   async function submit() {
     const cur = data.current, ex = cur.assignment.exercises;
     if (ex.some((_, i) => !(cur.answers[i] || "").trim()) && !confirm("Còn câu bỏ trống. Vẫn nộp bài?")) return;
-    wait("Thầy đang chấm bài…");
+    wait(`Thầy đang chấm bài… <b id="gprog">0/${ex.length}</b> câu`);
     try {
       const g = await askTeacher(`Chấm bài tập của học sinh. Với mỗi câu, cho điểm số nguyên 0–10, nhận xét lỗi cụ thể và vì sao sai
 (chấp nhận cách trả lời khác nếu đúng nghĩa và đúng ngữ pháp; với dạng pinyin phải đúng cả dấu thanh),
@@ -2850,7 +3067,10 @@ Trả "results" theo đúng thứ tự, đủ ${ex.length} mục. "summary" là 
 
 ${ex.map((x, i) => `Câu ${i + 1} (${EXERCISE_TYPES[x.type] || x.type}): ${x.prompt}
 Đáp án mẫu: ${x.answer_key}
-Bài làm của học sinh: ${(cur.answers[i] || "").trim() || "(bỏ trống)"}`).join("\n\n")}`, GRADE_SCHEMA);
+Bài làm của học sinh: ${(cur.answers[i] || "").trim() || "(bỏ trống)"}`).join("\n\n")}`, GRADE_SCHEMA, text => {
+        const el = $("#gprog", root);
+        if (el) el.textContent = `${Math.min(ex.length, (text.match(/"corrected"/g) || []).length)}/${ex.length}`;
+      });
       g.results = ex.map((_, i) => {
         const r = g.results?.[i] || { score: 0, feedback: "Thầy chưa chấm câu này.", corrected: ex[i].answer_key };
         return { ...r, score: Math.max(0, Math.min(10, Math.round(r.score))) };
@@ -2867,7 +3087,12 @@ Bài làm của học sinh: ${(cur.answers[i] || "").trim() || "(bỏ trống)"}
     } catch (e) { fail(e); }
   }
 
+  root.onsubmit = e => { e.preventDefault(); sendChat($("#ask", root).value); };
+  root.onkeydown = e => {
+    if (e.target.id === "ask" && e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendChat(e.target.value); }
+  };
   root.oninput = e => {
+    if (e.target.id === "ask") { e.target.style.height = "auto"; e.target.style.height = Math.min(160, e.target.scrollHeight) + "px"; return; }
     const i = e.target.dataset.i;
     if (i === undefined || !data.current) return;
     data.current.answers[+i] = e.target.value;
@@ -2881,6 +3106,11 @@ Bài làm của học sinh: ${(cur.answers[i] || "").trim() || "(bỏ trống)"}
     if (act === "back") return show(Home);
     if (busy) return;
     if (b.dataset.prov) { lsSet(PROVIDER_KEY, b.dataset.prov); return render(); }
+    if (b.dataset.model) { lsSet(MODEL_KEY, b.dataset.model); return render(); }
+    if (b.dataset.idea) return sendChat(b.dataset.idea);
+    if (act === "tabchat") { lsSet(TEACHER_TAB, "chat"); view = "chat"; return render(); }
+    if (act === "tabwork") { lsSet(TEACHER_TAB, "work"); return start(); }
+    if (act === "clearchat") { if (confirm("Xóa toàn bộ cuộc trò chuyện với thầy?")) { data = teacherData(); data.chat = []; saveTeacher(data); render(); } return; }
     if (act === "savekey") {
       const k = $("#key", root).value.trim();
       if (!k.startsWith("sk-ant-")) return render(`<span class="no">Khóa API của Anthropic bắt đầu bằng "sk-ant-".</span>`);
@@ -2888,9 +3118,9 @@ Bài làm của học sinh: ${(cur.answers[i] || "").trim() || "(bỏ trống)"}
       start();
     } else if (act === "delkey") { lsSet(APIKEY_KEY, null); view = "key"; render(); }
     else if (act === "key") { view = "key"; render(); }
-    else if (act === "done") { lsSet(PROVIDER_KEY, provider()); start(); }
+    else if (act === "done") { lsSet(PROVIDER_KEY, provider()); warmOllama(); start(); }
     else if (act === "home") { view = "home"; render(); }
-    else if (act === "work" || act === "new") start();
+    else if (act === "work" || act === "new") { lsSet(TEACHER_TAB, "work"); start(); }
     else if (act === "check") {
       const msg = $("#msg", root);
       msg.innerHTML = `<span class="muted">Đang kiểm tra…</span>`;
@@ -2899,8 +3129,9 @@ Bài làm của học sinh: ${(cur.answers[i] || "").trim() || "(bỏ trống)"}
         if (!j) throw new Error("Máy chủ chưa chạy. Hãy mở app bằng lệnh: python server.py");
         if (!r.ok) throw new Error(j.error || `Lỗi (${r.status})`);
         const names = (j.models || []).map(m => m.name);
-        if (!names.some(n => n === OLLAMA_MODEL || n.startsWith(OLLAMA_MODEL + "-")))
-          throw new Error(`Ollama đã chạy nhưng chưa có mô hình. Chạy: ollama pull ${OLLAMA_MODEL}`);
+        const m = ollamaModel();
+        if (!names.some(n => n === m || n.startsWith(m + "-")))
+          throw new Error(`Ollama đã chạy nhưng chưa có mô hình này. Chạy: ollama pull ${m}`);
         lsSet(PROVIDER_KEY, "ollama");
         msg.innerHTML = `<span class="ok">Kết nối tốt! Bấm "Xong" để thầy giao bài.</span>`;
       }).catch(err => { msg.innerHTML = `<span class="no">${esc(err.message)}</span>`; });
@@ -2917,8 +3148,8 @@ Bài làm của học sinh: ${(cur.answers[i] || "").trim() || "(bỏ trống)"}
   }
   keyHandler = e => { if (e.key === "Escape" && !busy) show(Home); };
   render();
-  if (view === "auto") prepare();
-  return () => { alive = false; };
+  if (view !== "key") prepare();  // ở tab nào thầy cũng soạn sẵn bài tập
+  return () => { alive = false; onTeacherProgress = null; };
 }
 
 // ================= kết quả =================
@@ -2991,6 +3222,11 @@ document.addEventListener("touchstart", () => {}, { passive: true });
 show(Home);
 // đã đăng nhập: lấy tiến độ mới hơn từ máy chủ (nếu có) hoặc gửi bản trên máy lên
 if (account()) syncNow().catch(e => console.warn("Đồng bộ:", e.message));
+// thầy giáo đã cài đặt: soạn sẵn bài tập ngay khi mở app, vào màn Thầy giáo là có bài làm luôn
+setTimeout(() => {
+  if (lsGet(PROVIDER_KEY) && rangeWords().length && !teacherData().current && (provider() !== "claude" || lsGet(APIKEY_KEY)))
+    prepareAssignment().catch(e => console.warn("Thầy giáo:", e.message));
+}, 3000);
 
 // báo "Đã cập nhật" một lần khi vừa lên phiên bản mới
 try {

@@ -16,6 +16,7 @@ import secrets
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -29,7 +30,8 @@ USER_RE = re.compile(r"^[a-z0-9_]{3,32}$")
 # thầy giáo AI miễn phí: Ollama chạy mô hình trên chính máy này; app gọi qua /api/ai để
 # không vướng CORS và để điện thoại trong cùng mạng cũng dùng được
 OLLAMA_URL = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
-OLLAMA_DOWN = "Chưa bật Ollama trên máy tính. Hãy mở ứng dụng Ollama (hoặc chạy: ollama serve) rồi thử lại."
+_tts_cache = {}  # câu → mp3, để bấm lại không phải tải lại
+OLLAMA_DOWN ="Chưa bật Ollama trên máy tính. Hãy mở ứng dụng Ollama (hoặc chạy: ollama serve) rồi thử lại."
 _lock = threading.Lock()
 
 
@@ -110,17 +112,53 @@ class Handler(SimpleHTTPRequestHandler):
         req = urllib.request.Request(OLLAMA_URL + path, data=data, method=method,
                                      headers={"Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=300) as r:
-                status, raw = r.status, r.read()
+            r = urllib.request.urlopen(req, timeout=300)
         except urllib.error.HTTPError as e:
             status, raw = e.code, e.read()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
         except (urllib.error.URLError, TimeoutError, ConnectionError):
             return self._json(502, {"error": OLLAMA_DOWN})
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(raw)))
+        # chuyển tiếp từng đoạn ngay khi Ollama viết ra (stream): app hiện chữ dần, không phải chờ hết câu.
+        # Không có Content-Length: HTTP/1.0 đóng kết nối là hết dữ liệu.
+        with r:
+            self.send_response(r.status)
+            self.send_header("Content-Type", r.headers.get("Content-Type", "application/json"))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            try:
+                while chunk := r.read1(4096):
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+            except (OSError, TimeoutError):
+                pass  # người dùng rời màn hình giữa chừng / Ollama ngắt
+
+    def _tts(self):
+        """Giọng đọc tiếng Trung dự phòng cho máy không cài giọng zh (lấy từ Google Dịch)."""
+        q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("q", [""])[0].strip()
+        if not q or len(q) > 100:
+            return self._json(400, {"error": "Câu cần đọc trống hoặc quá dài"})
+        audio = _tts_cache.get(q)
+        if audio is None:
+            url = "https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=zh-CN&q=" + urllib.parse.quote(q)
+            try:
+                with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=10) as r:
+                    audio = r.read()
+            except (urllib.error.URLError, TimeoutError, ConnectionError):
+                return self._json(502, {"error": "Không lấy được giọng đọc, hãy kiểm tra mạng"})
+            if len(_tts_cache) >= 500:
+                _tts_cache.clear()  # shortcut: xóa cả bộ nhớ đệm khi đầy, đủ cho vài trăm câu mẫu
+            _tts_cache[q] = audio
+        self.send_response(200)
+        self.send_header("Content-Type", "audio/mpeg")
+        self.send_header("Content-Length", str(len(audio)))
+        self.send_header("Cache-Control", "max-age=86400")
         self.end_headers()
-        self.wfile.write(raw)
+        self.wfile.write(audio)
 
     # ---------- API ----------
     def do_POST(self):
@@ -159,6 +197,8 @@ class Handler(SimpleHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/api/ai/models":  # danh sách mô hình đã tải, để app kiểm tra kết nối
             return self._ollama("GET", "/api/tags")
+        if self.path.startswith("/api/tts?"):
+            return self._tts()
         if self.path.split("?")[0] != "/api/progress":
             return super().do_GET()
         user = self._auth_user()
