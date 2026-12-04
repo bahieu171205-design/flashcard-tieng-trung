@@ -1,5 +1,5 @@
-const CACHE = "flashcard-zh-v30";
-const FILES = ["./", "./index.html", "./vocab.js", "./syllables.js", "./manifest.webmanifest",
+const CACHE = "flashcard-zh-v31";
+const FILES = ["./", "./index.html", "./vocab.js", "./sentences.js", "./syllables.js", "./manifest.webmanifest",
                "./icons/icon-180.png", "./icons/icon-192.png", "./icons/icon-512.png"];
 
 self.addEventListener("install", e => {
